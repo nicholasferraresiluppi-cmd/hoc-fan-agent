@@ -20,7 +20,8 @@ export async function GET(request, props) {
   if (!b.ok) return tooMany(b.retryAfter);
   const a = await checkRateLimit("richiesta_form", String(token || "").slice(0, 64));
   if (!a.ok) return tooMany(a.retryAfter);
-  const out = await openForModel(token);
+  // anteprima di chi lavora nell'app: non conta come visita (non dà nessun accesso in più)
+  const out = await openForModel(token, { preview: new URL(request.url).searchParams.get("anteprima") === "1" });
   if (out.link === "invalid") return Response.json({ ok: false, error: "Link non valido." }, { status: 404 });
   return Response.json({ ok: true, ...out }, { headers: { "Cache-Control": "no-store" } });
 }

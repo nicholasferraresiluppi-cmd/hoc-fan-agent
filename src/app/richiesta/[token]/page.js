@@ -12,13 +12,16 @@
  * scritta in parole, le modifiche si chiedono solo su ciò che è scritto qui, la nota di «da rifare»
  * accanto alla ripresa. Il tono non mette fretta: la scadenza si dice, non si urla.
  */
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { uploadMedia, keepAwake } from "@/lib/richieste-upload-client";
+import { uploadMedia, keepAwake, retryPending, stillPending } from "@/lib/richieste-upload-client";
 import { fmtBytes, firstName } from "@/lib/richieste-core";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
 const STATE_LABEL = { da_girare: "Da girare", da_rifare: "Da rifare", da_vedere: "Caricata", approvata: "Approvata" };
+
+const WAITING = "Il video è arrivato, sto finendo di registrarlo: appena la rete torna riprovo da sola. Non serve ricaricarlo.";
+const GONE = "Questo file non è stato registrato in tempo: caricalo di nuovo.";
 
 export default function RichiestaModella() {
   const { token } = useParams();
@@ -27,16 +30,56 @@ export default function RichiestaModella() {
   const [inlineErr, setInlineErr] = useState(null);
   const alertInline = (m) => { setInlineErr(m); setTimeout(() => setInlineErr(null), 5000); };
 
+  const lastRead = useRef(0);
+  const uploadingRef = useRef(false);
+  const pendingRef = useRef(false);
+  const readSeq = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++readSeq.current; // due riletture insieme: conta solo l'ultima
+    // se la pagina è già aperta, una rilettura andata male non la fa sparire: si resta su ciò che c'è
+    const fail = (next) => setLoad((old) => (old.status === "ready" ? { ...old, stale: true } : next));
     try {
-      const r = await fetch(API(token), { cache: "no-store" });
+      const preview = new URLSearchParams(window.location.search).get("anteprima") === "1";
+      const r = await fetch(API(token) + (preview ? "?anteprima=1" : ""), { cache: "no-store" });
       const j = await r.json().catch(() => null);
-      if (!r.ok || !j?.ok) { setLoad({ status: r.status === 404 ? "invalid" : "error", error: j?.error }); return; }
+      if (seq !== readSeq.current) return;
+      if (r.status === 404) { setLoad({ status: "invalid" }); return; }
+      if (!r.ok || !j?.ok) { fail({ status: "error", error: j?.error }); return; }
+      lastRead.current = Date.now();
       setLoad({ status: j.link === "expired" ? "expired" : "ready", data: j });
-    } catch { setLoad({ status: "error" }); }
+    } catch { if (seq === readSeq.current) fail({ status: "error" }); }
   }, [token]);
 
-  useEffect(() => { refresh(); }, [refresh]);
+  useEffect(() => {
+    let running = null; // uno alla volta: due insieme si smentirebbero a vicenda
+    const settle = () => (running ||= settleOnce().finally(() => { running = null; }));
+    const settleOnce = async () => {
+      const { done, failed, left } = await retryPending(API(token));
+      const known = new Set([...done, ...failed, ...left].map((p) => p.pathname));
+      setBusy((b) => {
+        const n = { ...b };
+        for (const [id, v] of Object.entries(b)) if (v?.pending) { if (known.has(v.pathname)) delete n[id]; else if (!stillPending(API(token), v.pathname)) n[id] = { err: GONE }; }
+        for (const p of failed) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: p.error };
+        for (const p of left) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: WAITING, pending: true, pathname: p.pathname };
+        return n;
+      });
+      if (done.length) await refresh();
+      return done.length;
+    };
+    refresh().then(settle);
+    // Chi rientra dopo ore (o il giorno dopo, con la scheda ancora in memoria) trova video fermi e
+    // stati vecchi: al ritorno si rilegge, e si riprovano le conferme rimaste a metà.
+    const back = async () => {
+      if (document.visibilityState !== "visible") return;
+      const done = uploadingRef.current ? 0 : await settle();
+      if (!done && Date.now() - lastRead.current > 60_000) refresh();
+    };
+    const tick = setInterval(() => { if (pendingRef.current && !uploadingRef.current) settle(); }, 45_000);
+    document.addEventListener("visibilitychange", back);
+    window.addEventListener("pageshow", back);
+    window.addEventListener("online", back);
+    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", back); window.removeEventListener("pageshow", back); window.removeEventListener("online", back); };
+  }, [refresh, token]);
 
   async function onFile(shot, file) {
     if (!file) return;
@@ -47,7 +90,7 @@ export default function RichiestaModella() {
       setBusy((b) => { const n = { ...b }; delete n[shot.id]; return n; });
       await refresh();
     } catch (e) {
-      setBusy((b) => ({ ...b, [shot.id]: { err: e.message } }));
+      setBusy((b) => ({ ...b, [shot.id]: e.pending ? { err: WAITING, pending: true, pathname: e.pathname } : { err: e.message, retry: e.again ? file : null } }));
     } finally { release(); }
   }
 
@@ -60,6 +103,8 @@ export default function RichiestaModella() {
     } catch (e) { alertInline(e.message); }
   }
   const uploading = Object.values(busy).some((b) => b && b.pct != null);
+  uploadingRef.current = uploading;
+  pendingRef.current = Object.values(busy).some((b) => b?.pending);
   useEffect(() => {
     if (!uploading) return undefined;
     const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
@@ -76,6 +121,7 @@ export default function RichiestaModella() {
         {load.status === "invalid" && <div className="card msg"><h2>Link non valido</h2><p className="muted">Controlla di averlo copiato tutto, o chiedine uno nuovo a chi te l'ha mandato.</p></div>}
         {load.status === "expired" && <div className="card msg"><h2>Questo link è scaduto</h2><p className="muted">Chiedine uno nuovo a chi te l'ha mandato.</p></div>}
         {load.status === "error" && <div className="card msg"><h2>Non riesco ad aprire la pagina</h2><p className="muted">{load.error || "Controlla la connessione e riprova."}</p><button className="btn ghost" onClick={refresh}>Riprova</button></div>}
+        {load.status === "ready" && load.stale && <div className="card stale small" role="status">Non riesco ad aggiornare la pagina: quello che vedi potrebbe non essere l&apos;ultimo. <button className="link" onClick={refresh}>Riprova</button></div>}
         {load.status === "ready" && <Ready d={load.data} busy={busy} onFile={onFile} onRemove={removeTake} />}
         {inlineErr && <div className="toast" role="alert">{inlineErr}</div>}
       </main>
@@ -89,12 +135,15 @@ function Ready({ d, busy, onFile, onRemove }) {
   const allIn = d.total > 0 && d.delivered === d.total;
   const allOk = d.state === "approvata";
   const redo = d.counts?.da_rifare || 0;
+  // la scadenza riguarda ciò che non è mai stato caricato: un rifacimento non è un ritardo
+  const missing = d.counts?.da_girare || 0;
   return (
     <>
       <header className="head">
         <p className="eyebrow">{hi ? `Ciao ${hi}` : "Le tue riprese"}</p>
         <h1>{d.title}</h1>
-        {!allIn && <p className={`due${d.deadlineText?.late ? " late" : ""}`}>
+        {redo > 0 && missing === 0 && <p className="due">{redo === 1 ? "C'è una ripresa da rifare" : `Ci sono ${redo} riprese da rifare`}: trovi la nota qui sotto.</p>}
+        {missing > 0 && <p className={`due${d.deadlineText?.late ? " late" : ""}`}>
           {d.deadlineText?.late ? `La scadenza è ${d.deadlineText.text.replace("scaduta", "passata")}: carica appena puoi.` : `Da caricare ${d.deadlineText?.text}${d.deadlineText?.left ? ` · ${d.deadlineText.left}` : ""}.`}
         </p>}
         <div className="progress" aria-label={`${d.delivered} di ${d.total} riprese caricate`}>
@@ -121,6 +170,7 @@ function Ready({ d, busy, onFile, onRemove }) {
 function Shot({ s, total, b, onFile, onRemove, uploads }) {
   const uploadingHere = b && b.pct != null;
   const label = STATE_LABEL[s.state];
+  const [removing, setRemoving] = useState(null); // pathname di cui si chiede conferma
   return (
     <li className={`card shot st-${s.state}`}>
       <div className="shot-head">
@@ -157,7 +207,8 @@ function Shot({ s, total, b, onFile, onRemove, uploads }) {
                 {!t.url && <div className="noprev small muted">Anteprima non disponibile</div>}
                 <div className="take-meta small muted">
                   <span>{new Date(t.at).toLocaleString("it-IT", { day: "numeric", month: "short", hour: "2-digit", minute: "2-digit" })} · {fmtBytes(t.size)}</span>
-                  {t.removable && !uploadingHere && <button className="link" onClick={() => onRemove(t.pathname)}>Togli</button>}
+                  {t.removable && !uploadingHere && removing !== t.pathname && <button className="link tap" onClick={() => setRemoving(t.pathname)}>Togli</button>}
+                  {removing === t.pathname && <span className="sure">Lo tolgo? <button className="link tap bad" onClick={() => { setRemoving(null); onRemove(t.pathname); }}>Sì, togli</button><button className="link tap" onClick={() => setRemoving(null)}>No</button></span>}
                 </div>
               </li>
             ))}
@@ -172,8 +223,10 @@ function Shot({ s, total, b, onFile, onRemove, uploads }) {
         </div>
       )}
       {b?.err && <p className="err small" role="alert">{b.err}</p>}
+      {b?.retry && !uploadingHere && <button className="btn" onClick={() => onFile(s, b.retry)}>Riprova con lo stesso file</button>}
+      {!uploadingHere && s.upload && !s.upload.ok && s.state !== "approvata" && <p className="small muted">{s.upload.error}</p>}
 
-      {!uploadingHere && s.upload?.ok && uploads && (
+      {!uploadingHere && !b?.pending && s.upload?.ok && uploads && (
         <label className={`btn upload${s.takes.length ? " ghost" : ""}`}>
           {s.state === "da_rifare" ? "Carica la nuova versione" : s.takes.length ? "Carica un'altra versione" : "Carica la ripresa"}
           <input type="file" accept="video/*,image/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; onFile(s, f); }} />
@@ -243,6 +296,10 @@ body { background: #F5F4F0; }
 .ric .noprev{ aspect-ratio:9/16; border-radius:10px; background:var(--soft); display:grid; place-items:center; text-align:center; padding:8px; }
 .ric .take-meta{ display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; }
 .ric .link{ font:inherit; background:none; border:0; color:var(--accent); padding:0; cursor:pointer; text-decoration:underline; }
+.ric .tap{ min-height:40px; padding:6px 8px; }
+.ric .bad{ color:var(--bad); }
+.ric .sure{ display:inline-flex; align-items:center; flex-wrap:wrap; gap:2px; }
+.ric .stale{ background:var(--warn-soft); border-color:var(--warn); color:#5c3700; padding:12px 16px; }
 .ric .uploading{ display:grid; gap:6px; }
 .ric .uploading .bar span{ background:var(--accent); }
 .ric .btn{ font:inherit; font-weight:600; font-size:1rem; background:var(--ink); color:#fff; border:1px solid var(--ink); border-radius:12px; padding:13px 20px; cursor:pointer; min-height:50px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
