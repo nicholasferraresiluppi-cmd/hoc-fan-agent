@@ -45,6 +45,9 @@ async function confirm(base, pathname, waits) {
   }
 }
 
+/** Questa conferma è ancora in attesa su questo telefono? */
+export const stillPending = (base, pathname) => readPend(base).some((p) => p.pathname === pathname);
+
 /**
  * Riprova le conferme rimaste in sospeso su questo telefono. Dice com'è andata OGNUNA: andate a posto,
  * rifiutate davvero (con il motivo), ancora in attesa. Chi chiama non deve indovinare.

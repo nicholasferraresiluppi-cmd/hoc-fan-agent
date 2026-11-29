@@ -14,7 +14,7 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { uploadMedia, keepAwake, retryPending } from "@/lib/richieste-upload-client";
+import { uploadMedia, keepAwake, retryPending, stillPending } from "@/lib/richieste-upload-client";
 import { fmtBytes, firstName } from "@/lib/richieste-core";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
@@ -51,12 +51,14 @@ export default function RichiestaModella() {
   }, [token]);
 
   useEffect(() => {
-    const settle = async () => {
+    let running = null; // uno alla volta: due insieme si smentirebbero a vicenda
+    const settle = () => (running ||= settleOnce().finally(() => { running = null; }));
+    const settleOnce = async () => {
       const { done, failed, left } = await retryPending(API(token));
       const known = new Set([...done, ...failed, ...left].map((p) => p.pathname));
       setBusy((b) => {
         const n = { ...b };
-        for (const [id, v] of Object.entries(b)) if (v?.pending) { if (known.has(v.pathname)) delete n[id]; else n[id] = { err: GONE }; }
+        for (const [id, v] of Object.entries(b)) if (v?.pending) { if (known.has(v.pathname)) delete n[id]; else if (!stillPending(API(token), v.pathname)) n[id] = { err: GONE }; }
         for (const p of failed) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: p.error };
         for (const p of left) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: WAITING, pending: true, pathname: p.pathname };
         return n;
@@ -72,7 +74,7 @@ export default function RichiestaModella() {
       const done = uploadingRef.current ? 0 : await settle();
       if (!done && Date.now() - lastRead.current > 60_000) refresh();
     };
-    const tick = setInterval(() => { if (pendingRef.current && !uploadingRef.current) settle(); }, 20_000);
+    const tick = setInterval(() => { if (pendingRef.current && !uploadingRef.current) settle(); }, 45_000);
     document.addEventListener("visibilitychange", back);
     window.addEventListener("pageshow", back);
     window.addEventListener("online", back);

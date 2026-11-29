@@ -303,7 +303,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
     setMsg(null);
     // esattamente ciò che si è scaricato (o, senza scarico, ciò che si vede): un file approvato nel
     // frattempo da un'altra persona resta da montare
-    const paths = got || data.shots.flatMap((s) => s.takes.filter((t) => t.approved && !t.taken).map((t) => t.pathname));
+    const paths = got?.length ? got : data.shots.flatMap((s) => s.takes.filter((t) => t.approved && !t.taken).map((t) => t.pathname));
     try { await send(`${API}/${token}`, "PATCH", { action: "taken", paths }); setGot(null); await reload(); } catch (e) { setMsg(e.message); }
   }
   async function del() {

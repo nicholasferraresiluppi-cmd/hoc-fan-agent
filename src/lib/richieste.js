@@ -476,7 +476,7 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
       justDelivered = Boolean(await kv.hsetnx(K.meta(token), `notice:${giroOf(rec)}`, Date.now()));
     }
     // per ultimo: se qualcosa si ferma prima, chi ripete la conferma rifà tutto il giro, avviso compreso
-    await kv.del(K.slot(pathname));
+    await kv.del(K.slot(pathname)).catch(() => {});
     return { ok: true, file: { pathname, ...file }, justDelivered };
   }
   const field = `${slot.shotId}:${slot.kind}`;
