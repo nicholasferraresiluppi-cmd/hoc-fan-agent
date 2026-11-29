@@ -245,6 +245,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const [confirmDel, setConfirmDel] = useState(false);
   const [msg, setMsg] = useState(null);
   const [dl, setDl] = useState(null);
+  const [dlNote, setDlNote] = useState(0);
   if (error) return <Notice danger>{error.status === 404 ? "Richiesta non trovata (forse cancellata)." : error.message}</Notice>;
   if (!data) return <div style={{ color: CP.textMuted, fontSize: 14 }}>Apro la richiesta…</div>;
 
@@ -258,18 +259,22 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   };
   // Scarica i file uno dopo l'altro col loro nome. Si rilegge la richiesta: i link scadono.
   async function downloadAll() {
-    setMsg(null); setDl("…");
+    setMsg(null); setDlNote(0); setDl("…");
     try {
       const fresh = await fetcher(`${API}/${token}`);
       const list = fresh.shots.flatMap((s) => s.takes.filter((t) => t.approved));
       const ready = list.filter((t) => t.url);
+      // Un riquadro nascosto per file, non un clic su un link: due clic ravvicinati sono due navigazioni
+      // della stessa pagina e la seconda annulla la prima se non ha ancora risposto (un file perso).
       for (let i = 0; i < ready.length; i++) {
         setDl(`${i + 1} di ${ready.length}`);
-        const a = document.createElement("a");
-        a.href = downloadUrl(ready[i].url); a.rel = "noopener"; a.style.display = "none";
-        document.body.appendChild(a); a.click(); a.remove();
-        await new Promise((r) => setTimeout(r, 1200));
+        const f = document.createElement("iframe");
+        f.style.display = "none"; f.src = downloadUrl(ready[i].url);
+        document.body.appendChild(f);
+        setTimeout(() => f.remove(), 10 * 60 * 1000);
+        await new Promise((r) => setTimeout(r, 1000));
       }
+      if (ready.length > 1) setDlNote(ready.length);
       if (ready.length < list.length) setMsg(`${list.length - ready.length} file non si possono scaricare in questo momento: riprova tra poco.`);
     } catch (e) { setMsg(e.message); } finally { setDl(null); }
   }
@@ -325,6 +330,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
           <span style={{ flex: "1 1 260px", fontSize: 13.5, color: CP.textPrimary }}>{data.approved === 1 ? "1 file approvato" : `${data.approved} file approvati`}{data.toEdit > 0 ? <span style={{ color: CP.textSecondary }}>, {data.toEdit} ancora da montare</span> : <span style={{ color: CP.textSecondary }}>, già passati al montaggio</span>}</span>
           <button style={BTN} disabled={Boolean(dl)} onClick={downloadAll}><Download size={14} />{dl ? `Scarico ${dl}` : "Scarica i file approvati"}</button>
           {data.toEdit > 0 && <button style={BTN} onClick={taken}><Scissors size={14} />Segna passati al montaggio</button>}
+          {dlNote > 0 && <span role="status" style={{ ...small, flexBasis: "100%" }}>Devono arrivare {dlNote} file tra i download. Se il browser chiede di scaricarne più d'uno, consenti; se ne manca uno, usa «Scarica» accanto al file.</span>}
         </div>
       )}
       {missingRef > 0 && <Notice>{missingRef === 1 ? "Una ripresa non ha" : `${missingRef} riprese non hanno`} ancora un video di esempio: è la cosa che le serve di più per girare giusto.</Notice>}

@@ -35,9 +35,12 @@ const KIND_LABEL = { take: "ripresa", ref: "riferimento", voce: "nota vocale" };
 
 // Estensione → tipo, per i file del telefono che arrivano senza tipo (succede con alcuni video HEVC)
 const EXT_TYPE = { mp4: "video/mp4", mov: "video/quicktime", m4v: "video/x-m4v", webm: "video/webm", jpg: "image/jpeg", jpeg: "image/jpeg", png: "image/png", heic: "image/heic", heif: "image/heif", m4a: "audio/mp4", mp3: "audio/mpeg", ogg: "audio/ogg", aac: "audio/aac" };
+// …o con un tipo che non dice niente (certi telefoni e gestori di file): vale l'estensione. Il contenuto
+// vero si controlla comunque dopo, dai primi byte.
+const GENERIC_TYPE = new Set(["", "application/octet-stream", "binary/octet-stream"]);
 export function guessType(name, type) {
   const t = String(type || "").toLowerCase().split(";")[0].trim();
-  if (t) return t;
+  if (!GENERIC_TYPE.has(t)) return t;
   const ext = String(name || "").toLowerCase().split(".").pop();
   return EXT_TYPE[ext] || "";
 }

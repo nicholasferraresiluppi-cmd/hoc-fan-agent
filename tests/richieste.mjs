@@ -194,6 +194,11 @@ t("tipo del file dal nome quando il telefono non lo dice", () => {
   assert.equal(guessType("IMG_0001.MOV", ""), "video/quicktime");
   assert.equal(guessType("a.mp4", "video/mp4; codecs=avc1"), "video/mp4");
   assert.equal(guessType("x.exe", ""), "");
+  // tipo generico (29/11/2026, prova dal vivo: un .mov «application/octet-stream» era rifiutato)
+  assert.equal(guessType("prova.MOV", "application/octet-stream"), "video/quicktime");
+  assert.equal(guessType("IMG.HEIC", "binary/octet-stream"), "image/heic");
+  assert.equal(guessType("x.exe", "application/octet-stream"), "");
+  assert.equal(guessType("finto.mov", "text/html"), "text/html");
 });
 
 const bytes = (...parts) => Uint8Array.from(parts.flatMap((p) => (typeof p === "string" ? [...p].map((c) => c.charCodeAt(0)) : p)));
