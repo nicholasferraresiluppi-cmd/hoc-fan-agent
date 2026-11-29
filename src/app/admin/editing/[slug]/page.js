@@ -13,7 +13,7 @@ import { useState } from "react";
 import Link from "next/link";
 import { useParams } from "next/navigation";
 import useSWR from "swr";
-import { Clock, Repeat, ExternalLink } from "lucide-react";
+import { Clock, Repeat, ExternalLink, Camera } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { PageHead, Notice, Segmented, Spiega, BTN, card, NUM } from "@/components/ds";
 import { Adesso, Tappe } from "@/components/editing/Tappe";
@@ -66,6 +66,11 @@ export default function ScrivaniaPage() {
       <Tappe stages={data.stages} onPick={vai} />
 
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 280px), 1fr))", gap: 12, margin: "12px 0 28px" }}>
+        <Riquadro icon={Camera} title="Girato approvato da montare">
+          {data.girato == null && <span style={{ color: CP.textMuted, fontSize: 13 }}>Non riesco a leggere le richieste alla modella in questo momento.</span>}
+          {data.girato?.length === 0 && <span style={{ color: CP.textMuted, fontSize: 13 }}>Niente di nuovo dalle richieste alla modella.</span>}
+          {(data.girato || []).map((g) => <Link key={g.token} href={`/admin/richieste?t=${g.token}`} style={{ color: CP.textPrimary }}>{g.title} <span style={{ color: CP.textSecondary }}>· {g.toEdit} file</span></Link>)}
+        </Riquadro>
         <Riquadro icon={Repeat} title="Cosa rifare nel prossimo giro">
           {sure.length === 0 && <span style={{ color: CP.textMuted, fontSize: 13 }}>Ancora nessun formato con abbastanza reel misurati.</span>}
           {sure.map((f) => <span key={f.path}>{f.label} <span style={{ color: f.ratio >= 1 ? CP.accentGreen : CP.textSecondary }}>{fmtX(f.ratio)}</span></span>)}

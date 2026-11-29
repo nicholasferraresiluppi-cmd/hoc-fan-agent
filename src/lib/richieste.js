@@ -2,13 +2,21 @@
  * Richieste alla modella — KV + Blob privato (26/11/2026). Regole in richieste-core.js.
  *
  * KV:
- *   richieste:{token}          la richiesta: creator, titolo, scadenza, riprese, giudizi (JSON)
+ *   richieste:{token}          il TESTO della richiesta: creator, titolo, scadenza, riprese (JSON). Lo
+ *                              scrive solo chi crea o modifica, uno alla volta (richieste:lock:{token})
+ *   richieste:reviews:{token}  HASH «ripresa:numero» → giudizio. Si aggiunge e basta (hsetnx): due
+ *                              giudizi insieme sulla stessa ripresa → il secondo è rifiutato
+ *   richieste:media:{token}    HASH «ripresa:ref|voce» → file di esempio e nota vocale
+ *   richieste:meta:{token}     HASH sentAt, openedAt, lastSeenAt, notice:{giro}
+ *   richieste:taken:{token}    HASH pathname → quando è passato al montaggio
+ *   (28/11/2026: prima era tutto in un solo JSON riscritto intero da ogni azione, e due azioni insieme
+ *   potevano cancellarsi a vicenda: un'approvazione persa perché la modella apriva il link)
  *   richieste:index            ZSET token → creata il (ms)
  *   richieste:files:{token}    HASH pathname → { kind, shotId, contentType, size, at } — le riprese
  *                              della modella (un campo per file: due caricamenti insieme non si pestano)
  *   richieste:slot:{pathname}  caricamento concesso (token, uso, ripresa, chi), 6 ore
  *   richieste:slots:{token}    contatore dei caricamenti chiesti
- *   richieste:sig:{pathname}   link firmato per guardare il file (50 minuti, rifatto quando scade)
+ *   richieste:sig:{pathname}   link firmato per guardare il file (1 ora; il link ne vale 2)
  *
  * Blob privato (`BLOB_READ_WRITE_TOKEN`, come /numeri e il modulo HR):
  *   richieste/take/<casuale>.<ext>   riprese della modella (video o foto, fino a 4 GB, a pezzi)
@@ -28,6 +36,7 @@ import {
   TOKEN_RE, SHOT_ID_RE, MAX_SLOTS_PER_TOKEN, UPLOAD_SLOT_TTL_S, MAX_BYTES, UPLOAD_TYPES,
   sanitizeRequest, removedShotsWithTakes, sanitizeReviewNote, requestState, isLate, linkState, expiresFor, deadlineText,
   takesOf, shotState, reviewAllowed, canUpload, takeRemovable, redoCount, lastReview, publicShots, familyOf,
+  isJudged, sawEverything, approvedTakes, takeName, slugify,
   newUploadPathname, isUploadPathname, kindOfPathname, checkUploadRequest, sniffMedia, sniffMatches,
 } from "./richieste-core.js";
 
@@ -37,6 +46,11 @@ const K = {
   files: (t) => `richieste:files:${t}`,
   slot: (p) => `richieste:slot:${p}`,
   slots: (t) => `richieste:slots:${t}`,
+  reviews: (t) => `richieste:reviews:${t}`,
+  media: (t) => `richieste:media:${t}`,
+  meta: (t) => `richieste:meta:${t}`,
+  taken: (t) => `richieste:taken:${t}`,
+  lock: (t) => `richieste:lock:${t}`,
   sig: (p) => `richieste:sig:${p}`,
 };
 const sdk = async () => globalThis.__richiesteFakeBlob || (await import("@vercel/blob"));
@@ -47,11 +61,36 @@ const shotId = () => randomBytes(4).toString("hex");
 
 export const validToken = (t) => TOKEN_RE.test(String(t || ""));
 
+/** La richiesta completa: il testo + giudizi, file di esempio, note vocali e date dai loro campi. */
+function assemble(base, reviewsH, mediaH, metaH) {
+  if (!base) return null;
+  const reviews = {};
+  for (const [field, v] of Object.entries(reviewsH || {})) {
+    const [sid, n] = field.split(":");
+    const r = parse(v);
+    if (r) (reviews[sid] = reviews[sid] || []).push({ ...r, n: Number(n) });
+  }
+  for (const list of Object.values(reviews)) list.sort((a, b) => a.n - b.n);
+  const media = (sid, kind) => parse(mediaH?.[`${sid}:${kind}`]) || null;
+  const num = (x) => Number(x) || null;
+  return {
+    ...base, reviews,
+    shots: (base.shots || []).map((s) => ({ ...s, ref: media(s.id, "ref"), voice: media(s.id, "voce") })),
+    sentAt: num(metaH?.sentAt), openedAt: num(metaH?.openedAt), lastSeenAt: num(metaH?.lastSeenAt),
+  };
+}
+const overlays = (token) => [kv.hgetall(K.reviews(token)), kv.hgetall(K.media(token)), kv.hgetall(K.meta(token))];
+
 export async function getRecord(token) {
   if (!validToken(token)) return null;
-  return parse(await kv.get(K.rec(token)));
+  const [base, ...over] = await Promise.all([kv.get(K.rec(token)), ...overlays(token)]);
+  return assemble(parse(base), ...over);
 }
-const putRecord = (rec) => kv.set(K.rec(rec.token), rec);
+/** Scrive SOLO il testo della richiesta: tutto il resto ha il suo campo. */
+function putText(rec) {
+  const { reviews, sentAt, openedAt, lastSeenAt, shots, ...base } = rec;
+  return kv.set(K.rec(rec.token), { ...base, shots: shots.map(({ ref, voice, ...t }) => t) });
+}
 
 export async function listFiles(token) {
   if (!validToken(token)) return [];
@@ -67,12 +106,12 @@ async function removeBlobs(paths) {
 }
 
 // ── Link firmati per guardare i file ───────────────────────────────────────
-const SIG_TTL_S = 50 * 60;
+const SIG_TTL_S = 60 * 60; // in memoria 1 ora, il link ne vale 2: chi apre la pagina ha sempre almeno un'ora
 async function signedUrl(pathname) {
   if (!isUploadPathname(pathname) || !blobConfigured()) return null;
   try {
     const { issueSignedToken, presignUrl } = await sdk();
-    const tok = await issueSignedToken({ pathname, operations: ["get"], validUntil: Date.now() + 60 * 60 * 1000 });
+    const tok = await issueSignedToken({ pathname, operations: ["get"], validUntil: Date.now() + 2 * 60 * 60 * 1000 });
     const { presignedUrl } = await presignUrl(tok, { operation: "get", pathname, access: "private" });
     await kv.set(K.sig(pathname), presignedUrl, { ex: SIG_TTL_S }).catch(() => {});
     return presignedUrl;
@@ -92,48 +131,68 @@ export async function createRequest(input, by, now = Date.now()) {
   const { data, errors } = sanitizeRequest(input, { newId: shotId, now });
   if (errors.length) return { ok: false, status: 422, error: errors[0], errors };
   const token = hex();
-  const rec = {
-    token, ...data, reviews: {},
-    createdBy: by || null, createdAt: now, updatedAt: now,
-    sentAt: null, openedAt: null, lastSeenAt: null, deliveredAt: null, expiresAt: expiresFor(data.deadline),
-  };
-  await putRecord(rec);
+  await putText({ token, ...data, createdBy: by || null, createdAt: now, updatedAt: now, expiresAt: expiresFor(data.deadline) });
   await kv.zadd(K.index, { score: now, member: token });
   return { ok: true, token };
 }
 
 export async function updateRequest(token, input, by, now = Date.now()) {
-  const rec = await getRecord(token);
-  if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
-  const { data, errors } = sanitizeRequest(input, { existing: rec, newId: shotId, now });
-  if (errors.length) return { ok: false, status: 422, error: errors[0], errors };
-  const files = await listFiles(token);
-  const blocked = removedShotsWithTakes(rec, data.shots, files);
-  if (blocked.length) return { ok: false, status: 409, error: `La ripresa «${blocked[0].title}» ha già dei file della modella: non si può togliere.` };
-  const keep = new Set(data.shots.map((s) => s.id));
-  const gone = rec.shots.filter((s) => !keep.has(s.id));
-  await removeBlobs(gone.flatMap((s) => [s.ref?.pathname, s.voice?.pathname]));
-  const reviews = Object.fromEntries(Object.entries(rec.reviews || {}).filter(([id]) => keep.has(id)));
-  Object.assign(rec, data, { reviews, updatedAt: now, updatedBy: by || null, expiresAt: Math.max(Number(rec.expiresAt || 0), expiresFor(data.deadline)) });
-  await putRecord(rec);
-  return { ok: true };
+  if (!validToken(token)) return { ok: false, status: 404, error: "Richiesta non trovata." };
+  const lock = hex();
+  if (!(await kv.set(K.lock(token), lock, { nx: true, ex: 20 }))) return { ok: false, status: 409, error: "Qualcun altro sta salvando questa richiesta: riprova tra qualche secondo." };
+  try {
+    const rec = await getRecord(token);
+    if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
+    if (input?.baseUpdatedAt && Number(input.baseUpdatedAt) !== Number(rec.updatedAt)) return { ok: false, status: 409, error: "Nel frattempo qualcun altro ha modificato questa richiesta: chiudi, riaprila e rifai le modifiche." };
+    const { data, errors } = sanitizeRequest(input, { existing: rec, newId: shotId, now });
+    if (errors.length) return { ok: false, status: 422, error: errors[0], errors };
+    const taken = (list) => ({ ok: false, status: 409, error: `La ripresa «${list[0].title}» ha già dei file della modella: non si può togliere.` });
+    const blocked = removedShotsWithTakes(rec, data.shots, await listFiles(token));
+    if (blocked.length) return taken(blocked);
+    const keep = new Set(data.shots.map((s) => s.id));
+    const gone = rec.shots.filter((s) => !keep.has(s.id));
+    await putText({ ...rec, ...data, updatedAt: Math.max(now, Number(rec.updatedAt || 0) + 1), updatedBy: by || null, expiresAt: Math.max(Number(rec.expiresAt || 0), expiresFor(data.deadline)) });
+    // un file arrivato mentre si salvava: la ripresa torna com'era, il file non si perde
+    const late = gone.length ? removedShotsWithTakes(rec, data.shots, await listFiles(token)) : [];
+    if (late.length) { await putText(rec); return taken(late); }
+    if (gone.length) {
+      await kv.hdel(K.media(token), ...gone.flatMap((s) => [`${s.id}:ref`, `${s.id}:voce`]));
+      await removeBlobs(gone.flatMap((s) => [s.ref?.pathname, s.voice?.pathname]));
+    }
+    return { ok: true };
+  } finally {
+    if ((await kv.get(K.lock(token)).catch(() => null)) === lock) await kv.del(K.lock(token)).catch(() => {});
+  }
 }
 
 export async function markSent(token, now = Date.now()) {
-  const rec = await getRecord(token);
-  if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
-  if (!rec.sentAt) { rec.sentAt = now; await putRecord(rec); }
+  if (!(await getRecord(token))) return { ok: false, status: 404, error: "Richiesta non trovata." };
+  await kv.hsetnx(K.meta(token), "sentAt", now);
   return { ok: true };
 }
 
-function summary(rec, files, now) {
+/** Segna passati al montaggio i file approvati (solo quelli che lo sono davvero). */
+export async function markTaken(token, by, now = Date.now()) {
+  const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
+  if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
+  const good = approvedFiles(rec, files);
+  if (!good.length) return { ok: false, status: 409, error: "Non ci sono file approvati." };
+  await kv.hset(K.taken(token), Object.fromEntries(good.map((f) => [f.pathname, JSON.stringify({ at: now, by: by || null })])));
+  return { ok: true, n: good.length };
+}
+
+const approvedFiles = (rec, files) => rec.shots.flatMap((s) => approvedTakes(takesOf(files, s.id), rec.reviews?.[s.id]));
+
+function summary(rec, files, takenH, now) {
   const st = requestState(rec, files);
+  const good = approvedFiles(rec, files);
   return {
     token: rec.token, creator: rec.creator, title: rec.title, deadline: rec.deadline,
     deadlineText: deadlineText(rec.deadline, now), late: isLate(rec, st.state, now),
     state: st.state, counts: st.counts, total: st.total, delivered: st.delivered,
     createdAt: rec.createdAt, updatedAt: rec.updatedAt, sentAt: rec.sentAt, openedAt: rec.openedAt, lastSeenAt: rec.lastSeenAt,
     lastUploadAt: files.filter((f) => f.kind === "take").reduce((m, f) => Math.max(m, Number(f.at) || 0), 0) || null,
+    approved: good.length, toEdit: good.filter((f) => !takenH?.[f.pathname]).length,
     link: linkState(rec, now),
   };
 }
@@ -142,13 +201,17 @@ export async function listRequests(now = Date.now()) {
   const tokens = (await kv.zrange(K.index, 0, -1, { rev: true })) || [];
   if (!tokens.length) return [];
   const recs = await kv.mget(...tokens.map(K.rec));
-  const files = await Promise.all(tokens.map((t) => listFiles(t).catch(() => [])));
-  return tokens.map((t, i) => { const r = parse(recs[i]); return r ? summary(r, files[i], now) : null; }).filter(Boolean);
+  const rest = await Promise.all(tokens.map((t) => Promise.all([listFiles(t), kv.hgetall(K.taken(t)), ...overlays(t)])));
+  return tokens.map((t, i) => {
+    const [files, takenH, ...over] = rest[i];
+    const r = assemble(parse(recs[i]), ...over);
+    return r ? summary(r, files, takenH, now) : null;
+  }).filter(Boolean);
 }
 
 /** Tutto per la pagina dell'app: riprese con file firmati, giudizi, quanti giri restano. */
 export async function getForApp(token, now = Date.now()) {
-  const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
+  const [rec, files, takenH] = await Promise.all([getRecord(token), listFiles(token), kv.hgetall(K.taken(token))]);
   if (!rec) return null;
   const urls = await signAll([...rec.shots.flatMap((s) => [s.ref?.pathname, s.voice?.pathname]), ...files.map((f) => f.pathname)]);
   const shots = rec.shots.map((s, i) => {
@@ -156,58 +219,66 @@ export async function getForApp(token, now = Date.now()) {
     const takes = takesOf(files, s.id);
     const state = shotState(takes, reviews);
     const last = lastReview(reviews);
+    const good = new Set(approvedTakes(takes, reviews).map((t) => t.pathname));
     return {
-      ...s, n: i + 1, state, redoUsed: redoCount(reviews),
+      ...s, n: i + 1, state, redoNote: state === "da_rifare" ? last?.note || "" : "", redoUsed: redoCount(reviews),
       ref: s.ref ? { ...s.ref, family: familyOf(s.ref.contentType), url: urls[s.ref.pathname] || null } : null,
       voice: s.voice ? { ...s.voice, url: urls[s.voice.pathname] || null } : null,
       reviews: reviews.map((r) => ({ verdict: r.verdict, note: r.note || "", at: r.at })),
-      takes: takes.map((t) => ({ pathname: t.pathname, at: t.at, size: t.size, family: familyOf(t.contentType), url: urls[t.pathname] || null, name: t.name || null, new: !last || Number(t.at) > Number(last.at) })),
+      takes: takes.map((t) => ({ pathname: t.pathname, at: t.at, size: t.size, family: familyOf(t.contentType), url: urls[t.pathname] || null, new: !isJudged(t, reviews), approved: good.has(t.pathname), taken: Boolean(takenH?.[t.pathname]) })),
     };
   });
-  return { ...summary(rec, files, now), note: rec.note, shots, createdBy: rec.createdBy, uploads: blobConfigured() };
+  return { ...summary(rec, files, takenH, now), note: rec.note, shots, createdBy: rec.createdBy, uploads: blobConfigured() };
 }
 
 export async function deleteRequest(token) {
   const rec = await getRecord(token);
   if (!rec) return false;
+  // prima sparisce la richiesta, poi si leggono i file: un caricamento che si conferma adesso la trova
+  // sparita e si ripulisce da sé (confirmUpload)
+  await Promise.all([kv.del(K.rec(token)), kv.zrem(K.index, token)]);
   const files = await listFiles(token);
   await removeBlobs([...files.map((f) => f.pathname), ...rec.shots.flatMap((s) => [s.ref?.pathname, s.voice?.pathname])]);
-  await Promise.all([kv.del(K.rec(token)), kv.del(K.files(token)), kv.del(K.slots(token)), kv.zrem(K.index, token)]);
+  await Promise.all([K.files, K.slots, K.reviews, K.media, K.meta, K.taken].map((k) => kv.del(k(token))));
   return true;
 }
 
-/** Approva o chiede di rifare una ripresa (solo ciò che è arrivato dopo l'ultimo giudizio). */
-export async function reviewShot(token, sid, verdict, note, by, now = Date.now()) {
-  const rec = await getRecord(token);
+/**
+ * Approva o chiede di rifare una ripresa. `seen` = i file nuovi che chi giudica ha davanti: se ne è
+ * arrivato un altro (o la modella ne ha tolto uno) il giudizio è rifiutato e si guarda prima.
+ */
+export async function reviewShot(token, sid, verdict, note, by, seen, now = Date.now()) {
+  const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
   if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
   if (!SHOT_ID_RE.test(String(sid || "")) || !rec.shots.some((s) => s.id === sid)) return { ok: false, status: 404, error: "Ripresa non trovata." };
-  const files = await listFiles(token);
   const reviews = rec.reviews?.[sid] || [];
-  const state = shotState(takesOf(files, sid), reviews);
-  const allowed = reviewAllowed(state, verdict, reviews);
+  const takes = takesOf(files, sid);
+  const allowed = reviewAllowed(shotState(takes, reviews), verdict, reviews);
   if (!allowed.ok) return { ok: false, status: 409, error: allowed.error };
+  if (!sawEverything(takes, reviews, seen)) return { ok: false, status: 409, error: "I file di questa ripresa sono appena cambiati: guardali e poi decidi." };
   const clean = sanitizeReviewNote(note);
   if (verdict === "redo" && !clean) return { ok: false, status: 422, error: "Scrivi cosa rifare: la modella vede questa nota." };
-  rec.reviews = { ...(rec.reviews || {}), [sid]: [...reviews, { verdict, note: clean, at: now, by: by || null }] };
-  rec.updatedAt = now;
-  const st = requestState(rec, files);
-  if (st.state !== "consegnata") rec.deliveredAt = null;
-  await putRecord(rec);
-  return { ok: true, state: st.state };
+  const field = `${sid}:${reviews.length}`;
+  const paths = takes.map((t) => t.pathname);
+  const won = await kv.hsetnx(K.reviews(token), field, JSON.stringify({ verdict, note: clean, at: now, by: by || null, takes: paths }));
+  if (!won) return { ok: false, status: 409, error: "Qualcun altro ha appena giudicato questa ripresa: ricarica la pagina." };
+  // se nel frattempo la modella ha tolto uno di quei file, il giudizio non vale
+  const still = new Set((await listFiles(token)).map((f) => f.pathname));
+  if (!paths.every((p) => still.has(p))) {
+    await kv.hdel(K.reviews(token), field);
+    return { ok: false, status: 409, error: "I file di questa ripresa sono appena cambiati: guardali e poi decidi." };
+  }
+  return { ok: true };
 }
 
 /** Toglie il riferimento o la nota vocale di una ripresa (lato app). */
-export async function removeShotMedia(token, sid, kind, now = Date.now()) {
+export async function removeShotMedia(token, sid, kind) {
   if (kind !== "ref" && kind !== "voce") return { ok: false, status: 400, error: "Richiesta non valida." };
   const rec = await getRecord(token);
   const shot = rec?.shots.find((s) => s.id === sid);
   if (!shot) return { ok: false, status: 404, error: "Ripresa non trovata." };
-  const field = kind === "ref" ? "ref" : "voice";
-  const old = shot[field]?.pathname;
-  shot[field] = null;
-  rec.updatedAt = now;
-  await putRecord(rec);
-  await removeBlobs(old);
+  await kv.hdel(K.media(token), `${sid}:${kind}`);
+  await removeBlobs(shot[kind === "ref" ? "ref" : "voice"]?.pathname);
   return { ok: true };
 }
 
@@ -219,12 +290,12 @@ export async function openForModel(token, now = Date.now()) {
   const link = linkState(rec, now);
   if (link === "invalid") return { link };
   if (link === "expired") return { link, title: rec.title };
-  let dirty = false;
-  if (!rec.openedAt) { rec.openedAt = now; dirty = true; }
-  if (!rec.lastSeenAt || now - rec.lastSeenAt > SEEN_EVERY_MS) { rec.lastSeenAt = now; dirty = true; }
+  const visit = [];
+  if (!rec.openedAt) visit.push(kv.hsetnx(K.meta(token), "openedAt", now));
+  if (!rec.lastSeenAt || now - rec.lastSeenAt > SEEN_EVERY_MS) visit.push(kv.hset(K.meta(token), { lastSeenAt: now }));
   const shots = publicShots(rec, files);
   const [, urls] = await Promise.all([
-    dirty ? putRecord(rec) : null,
+    Promise.all(visit),
     signAll(shots.flatMap((s) => [s.ref?.pathname, s.voice?.pathname, ...s.takes.map((t) => t.pathname)])),
   ]);
   const withUrls = shots.map((s) => ({
@@ -255,8 +326,14 @@ export async function removeTake(token, pathname, now = Date.now()) {
   if (!isUploadPathname(pathname) || kindOfPathname(pathname) !== "take") return { ok: false, status: 400, error: "Richiesta non valida." };
   const meta = parse(await kv.hget(K.files(token), pathname));
   if (!meta) return { ok: false, status: 404, error: "File non trovato." };
-  if (!takeRemovable(meta, rec.reviews?.[meta.shotId])) return { ok: false, status: 409, error: "Questo file è già stato guardato: non si può più togliere." };
+  if (!takeRemovable({ pathname, ...meta }, rec.reviews?.[meta.shotId])) return { ok: false, status: 409, error: "Questo file è già stato guardato: non si può più togliere." };
   await kv.hdel(K.files(token), pathname);
+  // se proprio adesso qualcuno l'ha giudicato, il file torna al suo posto
+  const after = await getRecord(token);
+  if (after && !takeRemovable({ pathname, ...meta }, after.reviews?.[meta.shotId])) {
+    await kv.hset(K.files(token), { [pathname]: JSON.stringify(meta) });
+    return { ok: false, status: 409, error: "Questo file è già stato guardato: non si può più togliere." };
+  }
   await removeBlobs(pathname);
   return { ok: true };
 }
@@ -278,16 +355,18 @@ export async function requestSlot(token, { kind, shotId: sid, contentType, size 
   if (!shot) return { ok: false, status: 404, error: "Ripresa non trovata: ricarica la pagina." };
   const bad = checkUploadRequest({ kind, contentType, size });
   if (bad) return { ok: false, ...bad };
+  let name = "";
   if (kind === "take") {
     const files = await listFiles(token);
     const takes = takesOf(files, sid);
+    name = takeName(rec, shot, takes.length + 1);
     const up = canUpload(shotState(takes, rec.reviews?.[sid]), takes.length);
     if (!up.ok) return { ok: false, status: 409, error: up.error };
   }
   const n = await kv.incr(K.slots(token));
   if (n === 1) await kv.expire(K.slots(token), 120 * 86400);
   if (n > MAX_SLOTS_PER_TOKEN) return { ok: false, status: 429, error: "Troppi caricamenti. Scrivi a chi ti ha mandato il link." };
-  const pathname = newUploadPathname(hex(), kind, contentType);
+  const pathname = newUploadPathname(hex(), kind, contentType, name);
   await kv.set(K.slot(pathname), { token, kind, shotId: sid, contentType, side, at: now }, { ex: UPLOAD_SLOT_TTL_S });
   return { ok: true, pathname };
 }
@@ -350,30 +429,47 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
     await Promise.all([removeBlobs(pathname), kv.del(K.slot(pathname))]);
     return { ok: false, status: 415, error: slot.kind === "voce" ? "Questo non sembra un audio." : "Questo file non sembra un video o una foto: riprova dalla galleria." };
   }
-  const file = { kind: slot.kind, shotId: slot.shotId, contentType: slot.contentType, size: meta.size, at: now };
-  await kv.del(K.slot(pathname));
-  const rec = await getRecord(token);
-  if (!rec) { await removeBlobs(pathname); return { ok: false, status: 404, error: "Richiesta non trovata." }; }
-  const shot = rec.shots.find((s) => s.id === slot.shotId);
-  if (!shot) { await removeBlobs(pathname); return { ok: false, status: 404, error: "Ripresa non trovata: ricarica la pagina." }; }
+  const gone = async (error) => {
+    await Promise.all([removeBlobs(pathname), kv.del(K.slot(pathname))]);
+    return { ok: false, status: 404, error };
+  };
+  // l'ora è quella in cui il file si registra, non quella in cui si è cominciato a controllarlo
+  const file = { kind: slot.kind, shotId: slot.shotId, contentType: slot.contentType, size: meta.size, at: Date.now() };
 
   if (slot.kind === "take") {
     await kv.hset(K.files(token), { [pathname]: JSON.stringify(file) });
-    const files = await listFiles(token);
-    const st = requestState(rec, files);
+    await kv.del(K.slot(pathname));
+    const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
+    if (!rec?.shots.some((s) => s.id === slot.shotId)) {
+      await kv.hdel(K.files(token), pathname);
+      return gone(rec ? "Questa ripresa è stata tolta: ricarica la pagina." : "Richiesta non trovata.");
+    }
     let justDelivered = false;
-    if (st.state === "consegnata" && !rec.deliveredAt) { rec.deliveredAt = now; justDelivered = true; }
-    rec.updatedAt = now;
-    await putRecord(rec);
+    if (requestState(rec, files).state === "consegnata") {
+      // un avviso solo per giro, anche se gli ultimi due file arrivano insieme
+      const giro = Object.values(rec.reviews).reduce((n, list) => n + redoCount(list), 0);
+      justDelivered = Boolean(await kv.hsetnx(K.meta(token), `notice:${giro}`, Date.now()));
+    }
     return { ok: true, file: { pathname, ...file }, justDelivered };
   }
-  const field = slot.kind === "ref" ? "ref" : "voice";
-  const old = shot[field]?.pathname;
-  shot[field] = { pathname, contentType: slot.contentType, size: meta.size, at: now };
-  rec.updatedAt = now;
-  await putRecord(rec);
+  const field = `${slot.shotId}:${slot.kind}`;
+  const old = parse(await kv.hget(K.media(token), field))?.pathname;
+  await kv.hset(K.media(token), { [field]: JSON.stringify({ pathname, contentType: slot.contentType, size: meta.size, at: file.at }) });
+  await kv.del(K.slot(pathname));
+  const rec = await getRecord(token);
+  if (!rec?.shots.some((s) => s.id === slot.shotId)) {
+    await kv.hdel(K.media(token), field);
+    return gone(rec ? "Questa ripresa è stata tolta: ricarica la pagina." : "Richiesta non trovata.");
+  }
   if (old && old !== pathname) await removeBlobs(old);
   return { ok: true, file: { pathname, ...file } };
+}
+
+/** Girato approvato di una creator non ancora passato al montaggio (per la scrivania di Editing). */
+export async function girato(creatorName) {
+  const key = slugify(creatorName);
+  return (await listRequests()).filter((r) => r.toEdit > 0 && slugify(r.creator?.name) === key)
+    .map((r) => ({ token: r.token, title: r.title, toEdit: r.toEdit, lastUploadAt: r.lastUploadAt }));
 }
 
 export { UPLOAD_TYPES };

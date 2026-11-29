@@ -5,6 +5,7 @@ export const maxDuration = 60;
 
 import { authorize, CAPABILITIES } from "@/lib/rbac";
 import { listDesks, loadDesk } from "@/lib/editing";
+import { girato } from "@/lib/richieste";
 
 export async function GET(request, { params }) {
   const az = await authorize(CAPABILITIES.SOCIAL_MANAGE);
@@ -12,5 +13,7 @@ export async function GET(request, { params }) {
   const { slug } = await params;
   const desk = (await listDesks()).find((d) => d.slug === slug);
   if (!desk) return Response.json({ error: "Scrivania non trovata" }, { status: 404 });
-  return Response.json(await loadDesk(desk, { live: true }), { headers: { "Cache-Control": "no-store" } });
+  // il girato approvato in «Richieste alla modella»: se non si legge, la scrivania si apre lo stesso
+  const [d, fresh] = await Promise.all([loadDesk(desk, { live: true }), girato(desk.creator).catch(() => null)]);
+  return Response.json({ ...d, girato: fresh }, { headers: { "Cache-Control": "no-store" } });
 }

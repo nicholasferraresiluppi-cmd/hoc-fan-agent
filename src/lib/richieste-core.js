@@ -79,16 +79,39 @@ export function lastReview(reviews = []) {
 export const redoCount = (reviews = []) => (reviews || []).filter((r) => r?.verdict === "redo").length;
 
 /**
+ * Questo file è già stato giudicato? Ogni giudizio porta l'elenco dei file che ha visto (`takes`):
+ * un file arrivato mentre si stava approvando NON è nell'elenco e resta da guardare, qualunque ora
+ * segni l'orologio. Senza elenco vale l'ora.
+ */
+export function isJudged(take, reviews = []) {
+  return (reviews || []).some((r) => (Array.isArray(r?.takes) ? r.takes.includes(take?.pathname) : ts(take?.at) <= ts(r?.at)));
+}
+
+/** Chi giudica ha davanti tutti e soli i file nuovi? (se ne è arrivato un altro va guardato prima) */
+export function sawEverything(takes = [], reviews = [], seen = []) {
+  const fresh = takes.filter((t) => !isJudged(t, reviews)).map((t) => t.pathname).sort();
+  const got = [...new Set((Array.isArray(seen) ? seen : []).map(String))].sort();
+  return fresh.length === got.length && fresh.every((p, i) => p === got[i]);
+}
+
+/** I file buoni di una ripresa: quelli visti dall'approvazione, senza le versioni già rimandate indietro. */
+export function approvedTakes(takes = [], reviews = []) {
+  if (shotState(takes, reviews) !== "approvata") return [];
+  const last = lastReview(reviews);
+  const before = (reviews || []).filter((r) => r !== last);
+  return takes.filter((t) => !isJudged(t, before));
+}
+
+/**
  * Stato di una ripresa, calcolato:
  *   nessun file                         → da girare (o da rifare se l'ultimo giudizio lo chiede)
- *   file dopo l'ultimo giudizio         → da guardare
+ *   file non ancora giudicati           → da guardare
  *   ultimo giudizio «ok», niente dopo   → approvata
  *   ultimo giudizio «redo», niente dopo → da rifare
  */
 export function shotState(takes = [], reviews = []) {
   const last = lastReview(reviews);
-  const after = last ? takes.filter((t) => ts(t.at) > ts(last.at)) : takes;
-  if (after.length) return "da_vedere";
+  if (takes.some((t) => !isJudged(t, reviews))) return "da_vedere";
   if (last?.verdict === "ok") return "approvata";
   if (last?.verdict === "redo") return "da_rifare";
   return "da_girare";
@@ -111,8 +134,7 @@ export function canUpload(state, takesCount) {
 
 /** Un file della modella si può togliere finché nessuno l'ha giudicato. */
 export function takeRemovable(take, reviews = []) {
-  const last = lastReview(reviews);
-  return !last || ts(take?.at) > ts(last.at);
+  return !isJudged(take, reviews);
 }
 
 /** Stato di tutta la richiesta, con i conteggi per stato. */
@@ -244,13 +266,17 @@ export function sanitizeReviewNote(s) { return clip(s, TEXT.reviewNote); }
 
 // ── File ───────────────────────────────────────────────────────────────────
 const UPLOAD_PREFIX = "richieste/";
-export function newUploadPathname(randomHex, kind, contentType) {
+// `name` (facoltativo) è il nome con cui il file si scarica: «giulia-amici-reel-48-1-aggancio-v2.mov».
+// Il pezzo casuale resta una cartella davanti: nessuno può indovinare l'indirizzo.
+export function newUploadPathname(randomHex, kind, contentType, name = "") {
   const ext = UPLOAD_TYPES[kind]?.[contentType];
   if (!ext || !TOKEN_RE.test(String(randomHex || ""))) return null;
-  return `${UPLOAD_PREFIX}${kind}/${randomHex}.${ext}`;
+  const nice = slugify(name).replace(/-+$/, "");
+  return nice ? `${UPLOAD_PREFIX}${kind}/${randomHex}/${nice}.${ext}` : `${UPLOAD_PREFIX}${kind}/${randomHex}.${ext}`;
 }
+export const takeName = (rec, shot, version) => [slugify(rec?.creator?.name).slice(0, 18), slugify(rec?.title).slice(0, 18), (rec?.shots || []).findIndex((x) => x.id === shot?.id) + 1, slugify(shot?.title).slice(0, 14), `v${version}`].filter(Boolean).join("-");
 export function isUploadPathname(p) {
-  return typeof p === "string" && /^richieste\/(take|ref|voce)\/[a-f0-9]{32}\.(mp4|mov|m4v|webm|jpg|png|heic|heif|m4a|mp3|ogg|aac)$/.test(p);
+  return typeof p === "string" && /^richieste\/(take|ref|voce)\/[a-f0-9]{32}(\/[a-z0-9-]{1,60})?\.(mp4|mov|m4v|webm|jpg|png|heic|heif|m4a|mp3|ogg|aac)$/.test(p);
 }
 export const kindOfPathname = (p) => (isUploadPathname(p) ? p.split("/")[1] : null);
 
@@ -321,6 +347,19 @@ export function whatsappText(rec, link, now = Date.now()) {
     `Ciao${hi ? " " + hi : ""}! 🤍`,
     `Ecco le riprese di «${rec?.title || "questa settimana"}»: ${n} ${n === 1 ? "ripresa" : "riprese"}, ognuna con il video di esempio e cosa fare.`,
     `Le carichi dal telefono direttamente da qui, ${dl.late ? "appena puoi" : dl.text}:`,
+    link,
+  ].join("\n");
+}
+
+/** Messaggio quando c'è qualcosa da rifare: lei lo sa da qui, non riaprendo il link per caso. */
+export function redoText(rec, link) {
+  const todo = (rec?.shots || []).map((s, i) => ({ n: i + 1, title: s.title, state: s.state, note: s.redoNote || "" })).filter((s) => s.state === "da_rifare");
+  const hi = firstName(rec?.creator?.name);
+  return [
+    `Ciao${hi ? " " + hi : ""}! 🤍`,
+    `Ho guardato «${rec?.title || "le riprese"}»: ${todo.length === 1 ? "c'è una ripresa da rifare" : `ci sono ${todo.length} riprese da rifare`}.`,
+    ...todo.map((s) => `${s.n}. ${s.title}${s.note ? `: ${s.note}` : ""}`),
+    `La nuova versione la carichi sempre da qui:`,
     link,
   ].join("\n");
 }
