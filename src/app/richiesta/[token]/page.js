@@ -20,6 +20,9 @@ import { fmtBytes, firstName } from "@/lib/richieste-core";
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
 const STATE_LABEL = { da_girare: "Da girare", da_rifare: "Da rifare", da_vedere: "Caricata", approvata: "Approvata" };
 
+const WAITING = "Il video è arrivato, sto finendo di registrarlo: appena la rete torna riprovo da sola. Non serve ricaricarlo.";
+const GONE = "Questo file non è stato registrato in tempo: caricalo di nuovo.";
+
 export default function RichiestaModella() {
   const { token } = useParams();
   const [load, setLoad] = useState({ status: "loading" });
@@ -30,25 +33,36 @@ export default function RichiestaModella() {
   const lastRead = useRef(0);
   const uploadingRef = useRef(false);
   const pendingRef = useRef(false);
+  const readSeq = useRef(0);
   const refresh = useCallback(async () => {
+    const seq = ++readSeq.current; // due riletture insieme: conta solo l'ultima
     // se la pagina è già aperta, una rilettura andata male non la fa sparire: si resta su ciò che c'è
     const fail = (next) => setLoad((old) => (old.status === "ready" ? { ...old, stale: true } : next));
     try {
       const preview = new URLSearchParams(window.location.search).get("anteprima") === "1";
       const r = await fetch(API(token) + (preview ? "?anteprima=1" : ""), { cache: "no-store" });
       const j = await r.json().catch(() => null);
+      if (seq !== readSeq.current) return;
       if (r.status === 404) { setLoad({ status: "invalid" }); return; }
       if (!r.ok || !j?.ok) { fail({ status: "error", error: j?.error }); return; }
       lastRead.current = Date.now();
       setLoad({ status: j.link === "expired" ? "expired" : "ready", data: j });
-    } catch { fail({ status: "error" }); }
+    } catch { if (seq === readSeq.current) fail({ status: "error" }); }
   }, [token]);
 
   useEffect(() => {
     const settle = async () => {
-      const done = await retryPending(API(token));
-      if (done) { setBusy((b) => Object.fromEntries(Object.entries(b).filter(([, v]) => !v?.pending))); await refresh(); }
-      return done;
+      const { done, failed, left } = await retryPending(API(token));
+      const known = new Set([...done, ...failed, ...left].map((p) => p.pathname));
+      setBusy((b) => {
+        const n = { ...b };
+        for (const [id, v] of Object.entries(b)) if (v?.pending) { if (known.has(v.pathname)) delete n[id]; else n[id] = { err: GONE }; }
+        for (const p of failed) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: p.error };
+        for (const p of left) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: WAITING, pending: true, pathname: p.pathname };
+        return n;
+      });
+      if (done.length) await refresh();
+      return done.length;
     };
     refresh().then(settle);
     // Chi rientra dopo ore (o il giorno dopo, con la scheda ancora in memoria) trova video fermi e
@@ -74,7 +88,7 @@ export default function RichiestaModella() {
       setBusy((b) => { const n = { ...b }; delete n[shot.id]; return n; });
       await refresh();
     } catch (e) {
-      setBusy((b) => ({ ...b, [shot.id]: { err: e.message, pending: Boolean(e.pending), retry: e.pending ? null : file } }));
+      setBusy((b) => ({ ...b, [shot.id]: e.pending ? { err: WAITING, pending: true, pathname: e.pathname } : { err: e.message, retry: e.again ? file : null } }));
     } finally { release(); }
   }
 
@@ -210,7 +224,7 @@ function Shot({ s, total, b, onFile, onRemove, uploads }) {
       {b?.retry && !uploadingHere && <button className="btn" onClick={() => onFile(s, b.retry)}>Riprova con lo stesso file</button>}
       {!uploadingHere && s.upload && !s.upload.ok && s.state !== "approvata" && <p className="small muted">{s.upload.error}</p>}
 
-      {!uploadingHere && s.upload?.ok && uploads && (
+      {!uploadingHere && !b?.pending && s.upload?.ok && uploads && (
         <label className={`btn upload${s.takes.length ? " ghost" : ""}`}>
           {s.state === "da_rifare" ? "Carica la nuova versione" : s.takes.length ? "Carica un'altra versione" : "Carica la ripresa"}
           <input type="file" accept="video/*,image/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; onFile(s, f); }} />

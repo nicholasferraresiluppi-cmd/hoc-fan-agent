@@ -264,6 +264,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const [msg, setMsg] = useState(null);
   const [dl, setDl] = useState(null);
   const [dlNote, setDlNote] = useState(0);
+  const [got, setGot] = useState(null); // i file scaricati con l'ultimo «Scarica i file approvati»
   if (error && (!data || error.status === 404)) return <Notice danger>{error.status === 404 ? "Richiesta non trovata (forse cancellata)." : error.message}</Notice>;
   if (!data) return <div style={{ color: CP.textMuted, fontSize: 14 }}>Apro la richiesta…</div>;
 
@@ -294,14 +295,16 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
         await new Promise((r) => setTimeout(r, 1000));
       }
       if (ready.length > 1) setDlNote(ready.length);
+      setGot(ready.map((t) => t.pathname));
       if (ready.length < list.length) setMsg(`${list.length - ready.length} file non si possono scaricare in questo momento: riprova tra poco.`);
     } catch (e) { setMsg(e.message); } finally { setDl(null); }
   }
   async function taken() {
     setMsg(null);
-    // solo ciò che si vede adesso: un file approvato nel frattempo da un'altra persona resta da montare
-    const paths = data.shots.flatMap((s) => s.takes.filter((t) => t.approved && !t.taken).map((t) => t.pathname));
-    try { await send(`${API}/${token}`, "PATCH", { action: "taken", paths }); await reload(); } catch (e) { setMsg(e.message); }
+    // esattamente ciò che si è scaricato (o, senza scarico, ciò che si vede): un file approvato nel
+    // frattempo da un'altra persona resta da montare
+    const paths = got || data.shots.flatMap((s) => s.takes.filter((t) => t.approved && !t.taken).map((t) => t.pathname));
+    try { await send(`${API}/${token}`, "PATCH", { action: "taken", paths }); setGot(null); await reload(); } catch (e) { setMsg(e.message); }
   }
   async function del() {
     try { await send(`${API}?t=${token}`, "DELETE"); await onDeleted(); } catch (e) { setMsg(e.message); }

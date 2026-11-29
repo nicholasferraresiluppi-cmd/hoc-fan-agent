@@ -24,7 +24,7 @@ globalThis.__ricKv = {
 const blobs = new Map();
 const MP4 = Buffer.from([0, 0, 0, 0x20, ..."ftypisom".split("").map((c) => c.charCodeAt(0)), 0, 0, 0, 0, 0, 0, 0, 0]);
 globalThis.__richiesteFakeBlob = {
-  async head(p) { await tick(); if (!blobs.has(p)) throw new Error("no"); return { size: blobs.get(p).length }; },
+  async head(p) { await tick(); if (!blobs.has(p)) throw new Error("The requested blob does not exist"); if (globalThis.__headGiu) { globalThis.__headGiu = false; throw new Error("fetch failed"); } return { size: blobs.get(p).length }; },
   async get(p) { await tick(); return blobs.has(p) ? { stream: new Blob([blobs.get(p)]).stream() } : null; },
   async del(p) { for (const x of [p].flat()) blobs.delete(x); },
   async issueSignedToken() { return {}; }, async presignUrl(_t, o) { return { presignedUrl: `https://x/${o.pathname}?s=1` }; },
@@ -173,5 +173,19 @@ await t("otto file già giudicati non chiudono fuori chi deve rifare", async () 
   assert.ok((await giudica(token, ids[0], "redo", ps)).ok);
   assert.ok((await R.requestSlot(token, { kind: "take", shotId: ids[0], contentType: "video/mp4", size: 9 }, "modella")).ok);
 });
+await t("spazio file che inciampa: la conferma si può ripetere; in app la ripetizione dice lo stesso sì", async () => {
+  const { token, ids } = await nuova(["A"]); const p = await slot(token, ids[0]);
+  globalThis.__headGiu = true; assert.equal((await R.confirmUpload(token, p, "modella")).status, 502);
+  assert.equal((await R.confirmUpload(token, p, "modella")).justDelivered, true);
+  const v = await slot(token, ids[0], "voce", "app", "audio/mp4");
+  assert.ok((await R.confirmUpload(token, v, "app")).ok); assert.ok((await R.confirmUpload(token, v, "app")).ok);
+  assert.equal((await R.confirmUpload(token, p, "app")).ok, false, "dall'app non si conferma una ripresa");
+});
+await t("due conferme insieme dello stesso file: un file solo, un avviso solo", async () => {
+  const { token, ids } = await nuova(["A"]); const p = await slot(token, ids[0]);
+  const out = await Promise.all([1, 2, 3].map(() => R.confirmUpload(token, p, "modella")));
+  assert.ok(out.every((r) => r.ok)); assert.equal(out.filter((r) => r.justDelivered).length, 1);
+  assert.equal((await stato(token)).takes.length, 1);
+}, 20);
 console.log(`richieste-store: ${n} test ok`);
 process.exit(0);

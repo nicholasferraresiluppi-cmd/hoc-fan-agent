@@ -433,12 +433,20 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
   const slot = await kv.get(K.slot(pathname));
   if (!slot || slot.token !== token || slot.side !== side) {
     // la conferma era già riuscita e si è persa la risposta: chi la ripete riceve lo stesso sì
-    const done = side === "modella" ? parse(await kv.hget(K.files(token), pathname)) : null;
+    const saved = side === "modella"
+      ? parse(await kv.hget(K.files(token), pathname))
+      : Object.values((await kv.hgetall(K.media(token))) || {}).map(parse).find((m) => m?.pathname === pathname);
+    const done = kindOfPathname(pathname) === "take" ? side === "modella" && saved : side === "app" && saved;
     if (done) return { ok: true, file: { pathname, ...done }, justDelivered: false };
     return { ok: false, status: 404, error: "Caricamento non trovato: riprova." };
   }
   let meta;
-  try { const { head } = await sdk(); meta = await head(pathname); } catch { meta = null; }
+  try { const { head } = await sdk(); meta = await head(pathname); }
+  catch (e) {
+    // «non c'è» è un rifiuto; un inciampo dello spazio file no: chi ha caricato deve poter ripetere
+    if (!/does not exist|not found/i.test(String(e?.message || ""))) return { ok: false, status: 502, error: "Non riesco a leggere il file appena caricato. Riprova tra poco." };
+    meta = null;
+  }
   if (!meta?.size) return { ok: false, status: 404, error: "Il file non è arrivato: riprova." };
   if (meta.size > MAX_BYTES[slot.kind]) { await Promise.all([removeBlobs(pathname), kv.del(K.slot(pathname))]); return { ok: false, status: 413, error: "File troppo grande." }; }
   let bytes = null;
@@ -457,7 +465,6 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
 
   if (slot.kind === "take") {
     await kv.hset(K.files(token), { [pathname]: JSON.stringify(file) });
-    await kv.del(K.slot(pathname));
     const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
     if (!rec?.shots.some((s) => s.id === slot.shotId)) {
       await kv.hdel(K.files(token), pathname);
@@ -468,6 +475,8 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
       // un avviso solo per giro, anche se gli ultimi due file arrivano insieme
       justDelivered = Boolean(await kv.hsetnx(K.meta(token), `notice:${giroOf(rec)}`, Date.now()));
     }
+    // per ultimo: se qualcosa si ferma prima, chi ripete la conferma rifà tutto il giro, avviso compreso
+    await kv.del(K.slot(pathname));
     return { ok: true, file: { pathname, ...file }, justDelivered };
   }
   const field = `${slot.shotId}:${slot.kind}`;

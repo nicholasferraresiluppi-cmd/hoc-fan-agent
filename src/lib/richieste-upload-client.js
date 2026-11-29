@@ -39,19 +39,23 @@ async function confirm(base, pathname, waits) {
       return out;
     } catch (e) {
       if (!e.again) { dropPend(base, pathname); throw e; }
-      if (i >= waits.length) throw Object.assign(new Error("Il video è arrivato ma la conferma non passa: tieni aperta la pagina, riprovo da sola appena torna la rete."), { pending: true });
+      if (i >= waits.length) throw Object.assign(new Error("Il file è arrivato ma la conferma non passa."), { pending: true, again: true, pathname });
       await wait(waits[i]);
     }
   }
 }
 
-/** Riprova le conferme rimaste in sospeso su questo telefono. Ritorna quante sono andate a posto. */
+/**
+ * Riprova le conferme rimaste in sospeso su questo telefono. Dice com'è andata OGNUNA: andate a posto,
+ * rifiutate davvero (con il motivo), ancora in attesa. Chi chiama non deve indovinare.
+ */
 export async function retryPending(base) {
-  let done = 0;
+  const out = { done: [], failed: [], left: [] };
   for (const p of readPend(base)) {
-    try { await confirm(base, p.pathname, []); done++; } catch { /* resta in sospeso, o non vale più */ }
+    try { await confirm(base, p.pathname, []); out.done.push(p); }
+    catch (e) { if (e.pending) out.left.push(p); else out.failed.push({ ...p, error: e.message }); }
   }
-  return done;
+  return out;
 }
 
 /**
@@ -61,7 +65,7 @@ export async function retryPending(base) {
 export async function uploadMedia({ base, kind, shotId, file, onProgress }) {
   const contentType = guessType(file?.name, file?.type);
   const bad = checkUploadRequest({ kind, contentType, size: file?.size });
-  if (bad) throw new Error(bad.error);
+  if (bad) throw new Error(bad.error); // rifiuto definitivo: niente «riprova» con lo stesso file
   const slot = await postJson(`${base}/upload`, { type: "slot", kind, shotId, contentType, size: file.size });
   const { upload } = await import("@vercel/blob/client");
   try {
@@ -76,9 +80,10 @@ export async function uploadMedia({ base, kind, shotId, file, onProgress }) {
     const msg = String(e?.message || "");
     if (/too large|maximumSize/i.test(msg)) throw new Error("File troppo grande.");
     if (/content type/i.test(msg)) throw new Error("Formato del file non accettato.");
-    throw new Error("Caricamento interrotto. Controlla la connessione e riprova.");
+    throw Object.assign(new Error("Caricamento interrotto. Controlla la connessione e riprova."), { again: true });
   }
-  writePend(base, [...readPend(base), { pathname: slot.pathname, at: Date.now() }]);
+  // solo le riprese si ricordano e si riprovano da sole (la pagina della modella); in app si rifà
+  if (kind === "take") writePend(base, [...readPend(base), { pathname: slot.pathname, shotId, at: Date.now() }]);
   return confirm(base, slot.pathname, [1500, 4000, 10000]);
 }
 
