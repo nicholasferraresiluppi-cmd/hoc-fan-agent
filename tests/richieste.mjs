@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import {
   shotState, requestState, reviewAllowed, canUpload, takeRemovable, isLate, linkState, expiresFor, deadlineText,
   sanitizeRequest, removedShotsWithTakes, newUploadPathname, isUploadPathname, kindOfPathname, checkUploadRequest,
-  sniffMedia, sniffMatches, guessType, whatsappText, publicShots, slugify, MAX_REDO, MAX_SHOTS, MAX_TAKES_PER_SHOT,
+  sniffMedia, sniffMatches, guessType, whatsappText, redoText, isJudged, approvedTakes, publicShots, slugify, MAX_REDO, MAX_SHOTS, MAX_TAKES_PER_SHOT,
   MAX_BYTES, LINK_GRACE_DAYS, DAY_MS,
 } from "../src/lib/richieste-core.js";
 
@@ -237,6 +237,16 @@ t("vista della modella: niente dati interni, nota di rifacimento solo quando ser
   const [s2] = publicShots({ ...r, reviews: {} }, []);
   assert.equal(s2.redoNote, "");
   assert.equal(s2.upload.ok, true);
+});
+t("messaggio «da rifare»: solo le riprese da rifare, con la nota, e il link", () => {
+  const txt = redoText({ creator: { name: "Giulia Amici" }, title: "Reel 48", shots: [{ title: "A", state: "approvata" }, { title: "Specchio", state: "da_rifare", redoNote: "più luce" }] }, "https://x/r");
+  assert.match(txt, /c'è una ripresa da rifare/); assert.match(txt, /2\. Specchio: più luce/); assert.doesNotMatch(txt, /1\. A/); assert.match(txt, /https:\/\/x\/r$/);
+});
+t("giudicato = il giudizio l'ha visto, non «è arrivato prima»", () => {
+  const r = [{ verdict: "ok", at: 100, takes: ["a"] }];
+  assert.equal(isJudged({ pathname: "b", at: 50 }, r), false);
+  assert.equal(shotState([{ pathname: "a", at: 10 }, { pathname: "b", at: 50 }], r), "da_vedere");
+  assert.deepEqual(approvedTakes([{ pathname: "a", at: 10 }], r).length, 1);
 });
 t("slug senza accenti", () => {
   assert.equal(slugify("Élisa Espòsito"), "elisa-esposito");

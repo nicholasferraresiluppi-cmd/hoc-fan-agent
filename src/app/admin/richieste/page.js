@@ -12,11 +12,11 @@
  */
 import { useEffect, useRef, useState } from "react";
 import useSWR from "swr";
-import { Plus, X, Copy, Check, ExternalLink, Trash2, Pencil, ArrowUp, ArrowDown, Mic, Square, Upload, MessageCircle } from "lucide-react";
+import { Plus, X, Copy, Check, ExternalLink, Trash2, Pencil, ArrowUp, ArrowDown, Mic, Square, Upload, MessageCircle, Download, Scissors } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { fmtInt } from "@/lib/format";
 import { PageHead, Metric, Notice, DataTable, SectionTitle, EmptyState, card, BTN, BTN_PRIMARY, ATTN } from "@/components/ds";
-import { REQUEST_STATE, SHOT_STATE, MAX_REDO, MAX_SHOTS, whatsappText, fmtBytes } from "@/lib/richieste-core";
+import { REQUEST_STATE, SHOT_STATE, MAX_REDO, MAX_SHOTS, whatsappText, redoText, fmtBytes } from "@/lib/richieste-core";
 import { uploadMedia } from "@/lib/richieste-upload-client";
 
 const API = "/api/admin/richieste";
@@ -36,6 +36,11 @@ async function send(url, method, body) {
   const j = await r.json().catch(() => null);
   if (!r.ok) throw Object.assign(new Error(j?.error || `HTTP ${r.status}`), { errors: j?.errors });
   return j;
+}
+
+// Lo spazio file risponde con «salva con nome» se il link finisce con download=1 (non fa parte della firma)
+function downloadUrl(url) {
+  try { const u = new URL(url); u.searchParams.set("download", "1"); return u.toString(); } catch { return url; }
 }
 
 // Scadenza di default: il primo venerdì alle 18 che lasci almeno due giorni per girare
@@ -84,6 +89,7 @@ export default function RichiestePage() {
   const toReview = list.reduce((s, r) => s + (r.counts?.da_vedere || 0), 0);
   const late = list.filter((r) => r.late).length;
   const open = list.filter((r) => r.state !== "approvata").length;
+  const toEdit = list.reduce((s, r) => s + (r.toEdit || 0), 0);
 
   const columns = [
     { key: "creator", label: "Creator", sort: (r) => r.creator?.name || "", render: (r) => <span style={{ fontWeight: 500 }}>{r.creator?.name}</span> },
@@ -92,6 +98,7 @@ export default function RichiestePage() {
     { key: "state", label: "Stato", sort: (r) => REQUEST_STATE[r.state]?.order ?? 0, render: (r) => <StateTag state={r.state} /> },
     { key: "delivered", label: "Caricate", align: "right", sort: (r) => r.delivered, render: (r) => `${r.delivered}/${r.total}` },
     { key: "review", label: "Da guardare", align: "right", sort: (r) => r.counts?.da_vedere || 0, render: (r) => (r.counts?.da_vedere ? <strong>{r.counts.da_vedere}</strong> : <span style={{ color: CP.textMuted }}>—</span>) },
+    { key: "toEdit", label: "Da montare", align: "right", sort: (r) => r.toEdit || 0, render: (r) => (r.toEdit ? <strong>{r.toEdit}</strong> : <span style={{ color: CP.textMuted }}>—</span>) },
     { key: "lastUploadAt", label: "Ultimo file", align: "right", sort: (r) => r.lastUploadAt || 0, render: (r) => <span style={{ color: CP.textSecondary }}>{fmtWhen(r.lastUploadAt)}</span> },
   ];
 
@@ -129,6 +136,7 @@ export default function RichiestePage() {
         <>
           <section style={{ ...card, padding: "16px 18px", marginBottom: 14, display: "flex", gap: 28, flexWrap: "wrap" }}>
             <Metric label="Riprese da guardare" value={fmtInt(toReview)} attn={toReview > 0} />
+            <Metric label="File approvati da montare" value={fmtInt(toEdit)} attn={toEdit > 0} />
             <Metric label="Richieste aperte" value={fmtInt(open)} />
             <Metric label="In ritardo" value={fmtInt(late)} attn={late > 0} note="scadenza passata, non tutto caricato" />
           </section>
@@ -170,7 +178,7 @@ function Editor({ token, initial, creators, onCancel, onSaved }) {
     const ms = deadline ? new Date(deadline).getTime() : NaN;
     const data = { creator, title, note, deadline: ms, shots: shots.map(({ id, title: t, what, outfit, line, refLink }) => ({ id, title: t, what, outfit, line, refLink })) };
     try {
-      if (token) { await send(`${API}/${token}`, "PATCH", { action: "update", data }); onSaved(token); }
+      if (token) { await send(`${API}/${token}`, "PATCH", { action: "update", data: { ...data, baseUpdatedAt: initial?.updatedAt } }); onSaved(token); }
       else { const j = await send(API, "POST", data); onSaved(j.token); }
     } catch (e) { setErrs(e.errors?.length ? e.errors : [e.message]); } finally { setBusy(false); }
   }
@@ -236,6 +244,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const [copied, setCopied] = useState(null);
   const [confirmDel, setConfirmDel] = useState(false);
   const [msg, setMsg] = useState(null);
+  const [dl, setDl] = useState(null);
   if (error) return <Notice danger>{error.status === 404 ? "Richiesta non trovata (forse cancellata)." : error.message}</Notice>;
   if (!data) return <div style={{ color: CP.textMuted, fontSize: 14 }}>Apro la richiesta…</div>;
 
@@ -243,10 +252,31 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const link = `${origin}/richiesta/${token}`;
   const reload = async () => { await mutate(); await onChanged(); };
   const copy = async (what) => {
-    const text = what === "msg" ? whatsappText(data, link) : link;
+    const text = what === "msg" ? whatsappText(data, link) : what === "redo" ? redoText(data, link) : link;
     try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1800); } catch { setMsg("Non riesco a copiare: seleziona il link a mano."); }
     if (!data.sentAt) { await send(`${API}/${token}`, "PATCH", { action: "sent" }).catch(() => {}); await reload(); }
   };
+  // Scarica i file uno dopo l'altro col loro nome. Si rilegge la richiesta: i link scadono.
+  async function downloadAll() {
+    setMsg(null); setDl("…");
+    try {
+      const fresh = await fetcher(`${API}/${token}`);
+      const list = fresh.shots.flatMap((s) => s.takes.filter((t) => t.approved));
+      const ready = list.filter((t) => t.url);
+      for (let i = 0; i < ready.length; i++) {
+        setDl(`${i + 1} di ${ready.length}`);
+        const a = document.createElement("a");
+        a.href = downloadUrl(ready[i].url); a.rel = "noopener"; a.style.display = "none";
+        document.body.appendChild(a); a.click(); a.remove();
+        await new Promise((r) => setTimeout(r, 1200));
+      }
+      if (ready.length < list.length) setMsg(`${list.length - ready.length} file non si possono scaricare in questo momento: riprova tra poco.`);
+    } catch (e) { setMsg(e.message); } finally { setDl(null); }
+  }
+  async function taken() {
+    setMsg(null);
+    try { await send(`${API}/${token}`, "PATCH", { action: "taken" }); await reload(); } catch (e) { setMsg(e.message); }
+  }
   async function del() {
     try { await send(`${API}?t=${token}`, "DELETE"); await onDeleted(); } catch (e) { setMsg(e.message); }
   }
@@ -284,6 +314,19 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
               <button style={BTN} onClick={() => setConfirmDel(false)}>No</button></span>}
       </div>
       {!data.sentAt && <div style={small}>«Copia il messaggio» prepara il testo con il link: incollalo nella chat della creator su WhatsApp. Da quel momento la richiesta risulta mandata.</div>}
+      {data.counts?.da_rifare > 0 && (
+        <div style={{ border: `1px solid ${CP.attn}`, borderRadius: 10, padding: "12px 14px", display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ flex: "1 1 260px", fontSize: 13.5, color: CP.textPrimary }}>{data.counts.da_rifare === 1 ? "C'è una ripresa da rifare" : `Ci sono ${data.counts.da_rifare} riprese da rifare`}: lei non riceve nessun avviso da sola, mandale il messaggio con le note.</span>
+          <button style={BTN_PRIMARY} onClick={() => copy("redo")}>{copied === "redo" ? <Check size={14} /> : <MessageCircle size={14} />}{copied === "redo" ? "Messaggio copiato" : "Copia il messaggio «da rifare»"}</button>
+        </div>
+      )}
+      {data.approved > 0 && (
+        <div style={{ border: `1px solid ${CP.border}`, borderRadius: 10, padding: "12px 14px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap" }}>
+          <span style={{ flex: "1 1 260px", fontSize: 13.5, color: CP.textPrimary }}>{data.approved === 1 ? "1 file approvato" : `${data.approved} file approvati`}{data.toEdit > 0 ? <span style={{ color: CP.textSecondary }}>, {data.toEdit} ancora da montare</span> : <span style={{ color: CP.textSecondary }}>, già passati al montaggio</span>}</span>
+          <button style={BTN} disabled={Boolean(dl)} onClick={downloadAll}><Download size={14} />{dl ? `Scarico ${dl}` : "Scarica i file approvati"}</button>
+          {data.toEdit > 0 && <button style={BTN} onClick={taken}><Scissors size={14} />Segna passati al montaggio</button>}
+        </div>
+      )}
       {missingRef > 0 && <Notice>{missingRef === 1 ? "Una ripresa non ha" : `${missingRef} riprese non hanno`} ancora un video di esempio: è la cosa che le serve di più per girare giusto.</Notice>}
       {msg && <Notice danger>{msg}</Notice>}
       {data.note && <div style={{ fontSize: 13.5, color: CP.textSecondary, whiteSpace: "pre-wrap" }}><strong style={{ color: CP.textPrimary, fontWeight: 500 }}>Nota per lei: </strong>{data.note}</div>}
@@ -305,8 +348,8 @@ function ShotPanel({ token, s, total, onChanged, uploads }) {
 
   async function review(verdict) {
     setBusy(true); setErr(null);
-    try { await send(`${API}/${token}`, "PATCH", { action: "review", shotId: s.id, verdict, note }); setRedoOpen(false); setNote(""); await onChanged(); }
-    catch (e) { setErr(e.message); } finally { setBusy(false); }
+    try { await send(`${API}/${token}`, "PATCH", { action: "review", shotId: s.id, verdict, note, seen: s.takes.filter((t) => t.new).map((t) => t.pathname) }); setRedoOpen(false); setNote(""); await onChanged(); }
+    catch (e) { setErr(e.message); await onChanged().catch(() => {}); } finally { setBusy(false); }
   }
   async function upRef(file) {
     if (!file) return;
@@ -377,6 +420,8 @@ function ShotPanel({ token, s, total, onChanged, uploads }) {
                     {t.new && s.state === "da_vedere" && <span style={{ fontWeight: 600, color: CP.textPrimary, border: `1px dashed ${CP.accent}`, borderRadius: 999, padding: "0 6px" }}>nuovo</span>}
                     <span style={{ color: CP.textMuted }}>{fmtWhen(t.at)} · {fmtBytes(t.size)}</span>
                     {t.url && <a href={t.url} target="_blank" rel="noopener noreferrer" style={{ color: CP.textPrimary }}>Apri ↗</a>}
+                    {t.url && <a href={downloadUrl(t.url)} style={{ color: CP.textPrimary }}>Scarica</a>}
+                    {t.approved && <span style={{ color: CP.textSecondary }}>{t.taken ? "✓ al montaggio" : "✓ approvato"}</span>}
                   </div>
                 </div>
               ))}
@@ -443,6 +488,16 @@ function VoiceRecorder({ token, shotId, has, onDone, onRemove, onError }) {
     onError(null);
     const type = pickAudioType();
     if (type === null || !navigator.mediaDevices?.getUserMedia) { onError("Questo browser non registra l'audio: prova con Chrome o Safari aggiornati."); return; }
+    // La pagina è stata raggiunta da un'altra senza ricaricare: il microfono è ancora spento. Si ricarica una volta.
+    const policy = document.permissionsPolicy || document.featurePolicy;
+    if (policy?.allowsFeature && !policy.allowsFeature("microphone")) {
+      let again = false;
+      try { again = sessionStorage.getItem("ric-mic") === "1"; sessionStorage.setItem("ric-mic", "1"); } catch { again = true; }
+      if (again) { onError("Il microfono è bloccato in questa pagina: chiudila, riaprila da capo e riprova."); return; }
+      window.location.reload();
+      return;
+    }
+    try { sessionStorage.removeItem("ric-mic"); } catch { /* niente */ }
     let stream;
     try { stream = await navigator.mediaDevices.getUserMedia({ audio: true }); } catch { onError("Serve il permesso al microfono per registrare la nota."); return; }
     const MR = Recorder();

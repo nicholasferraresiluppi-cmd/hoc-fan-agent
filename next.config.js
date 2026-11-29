@@ -27,7 +27,13 @@ const nextConfig = {
     "/api/admin/hr/**/*": COMUNI_JSON,
   },
   async headers() {
-    return [{ source: "/(.*)", headers: securityHeaders }];
+    return [
+      { source: "/(.*)", headers: securityHeaders },
+      // Microfono SOLO nella pagina dove la SMM registra la nota vocale (28/11/2026), e solo per il
+      // nostro sito: ovunque altro resta spento. Il browser applica la regola del documento con cui
+      // si è entrati: chi arriva da un'altra pagina senza ricaricare la riceve al primo «Registra».
+      { source: "/admin/richieste", headers: [{ key: "Permissions-Policy", value: "camera=(), microphone=(self), geolocation=()" }] },
+    ];
   },
   images: {
     remotePatterns: [
