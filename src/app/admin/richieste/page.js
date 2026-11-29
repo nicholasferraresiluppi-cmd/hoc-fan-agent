@@ -85,6 +85,20 @@ export default function RichiestePage() {
     } catch { /* niente */ }
   }, [sel]);
 
+  // Il modulo aperto non si chiude da solo (una rilettura andata male lo cancellava) e non si butta
+  // per sbaglio: se ci sono modifiche si chiede.
+  const dirty = useRef(false);
+  function closeEditor() {
+    if (dirty.current && !window.confirm("Ci sono modifiche non salvate: le butto?")) return false;
+    dirty.current = false; setEditor(null); return true;
+  }
+  useEffect(() => {
+    if (!editor) return undefined;
+    const warn = (e) => { if (dirty.current) { e.preventDefault(); e.returnValue = ""; } };
+    window.addEventListener("beforeunload", warn);
+    return () => window.removeEventListener("beforeunload", warn);
+  }, [editor]);
+
   const list = data?.requests || [];
   const toReview = list.reduce((s, r) => s + (r.counts?.da_vedere || 0), 0);
   const late = list.filter((r) => r.late).length;
@@ -108,8 +122,8 @@ export default function RichiestePage() {
         crumbs={[{ label: "Hub", href: "/admin" }, { label: "Editing", href: "/admin/editing" }, { label: "Richieste alla modella" }]}
         title="Richieste alla modella"
         subtitle="Le riprese da chiedere alla creator, con il video di esempio per ognuna e una scadenza. Lei apre un link dal telefono, gira e carica; qui guardi ogni file e lo approvi o chiedi di rifarlo."
-        actions={!error && (
-          <button onClick={() => { setEditor(editor ? null : { initial: null }); }} style={editor ? BTN : BTN_PRIMARY}>
+        actions={(!error || editor) && (
+          <button onClick={() => { if (editor) closeEditor(); else setEditor({ initial: null }); }} style={editor ? BTN : BTN_PRIMARY}>
             {editor ? <X size={15} /> : <Plus size={15} />}{editor ? "Chiudi" : "Nuova richiesta"}
           </button>
         )}
@@ -118,10 +132,10 @@ export default function RichiestePage() {
       {error && <Notice danger={error.status !== 403}>{error.status === 403 ? "Pagina riservata a chi gestisce i social delle creator." : `Non riesco a caricare le richieste: ${error.message}`}</Notice>}
       {data && !data.uploads && <Notice>Il caricamento dei file non è attivo in questo ambiente (manca il collegamento allo spazio privato): le richieste si creano ma nessuno può caricare.</Notice>}
 
-      {!error && editor && (
+      {editor && (
         <Editor key={editor.token || "new"} token={editor.token} initial={editor.initial} creators={data?.creators || []}
-          onCancel={() => setEditor(null)}
-          onSaved={async (token) => { setEditor(null); setSel(token); await mutate(); }} />
+          onCancel={closeEditor} onDirty={(v) => { dirty.current = v; }}
+          onSaved={async (token) => { dirty.current = false; setEditor(null); setSel(token); await mutate(); }} />
       )}
 
       {!error && isLoading && <div style={{ color: CP.textMuted, fontSize: 14 }}>Caricamento…</div>}
@@ -132,16 +146,16 @@ export default function RichiestePage() {
         </EmptyState>
       )}
 
-      {!error && list.length > 0 && (
+      {list.length > 0 && (
         <>
           <section style={{ ...card, padding: "16px 18px", marginBottom: 14, display: "flex", gap: 28, flexWrap: "wrap" }}>
             <Metric label="Riprese da guardare" value={fmtInt(toReview)} attn={toReview > 0} />
             <Metric label="File approvati da montare" value={fmtInt(toEdit)} attn={toEdit > 0} />
             <Metric label="Richieste aperte" value={fmtInt(open)} />
-            <Metric label="In ritardo" value={fmtInt(late)} attn={late > 0} note="scadenza passata, non tutto caricato" />
+            <Metric label="In ritardo" value={fmtInt(late)} attn={late > 0} note="scadenza passata, riprese mai caricate" />
           </section>
           <DataTable columns={columns} rows={list.map((r) => ({ ...r, id: r.token }))} defaultSort={{ key: "deadline", dir: 1 }}
-            onRowClick={(r) => setSel(sel === r.token ? null : r.token)} selected={(r) => r.token === sel} minWidth={760} maxHeight={420} />
+            onRowClick={(r) => { if (editor && !closeEditor()) return; setSel(sel === r.token && !editor ? null : r.token); }} selected={(r) => r.token === sel} minWidth={760} maxHeight={420} />
           <div style={{ ...small, margin: "8px 0 14px" }}>Clicca una riga per aprire la richiesta: video di esempio, file caricati, approva o da rifare.</div>
         </>
       )}
@@ -158,7 +172,7 @@ export default function RichiestePage() {
 let tmp = 0;
 const blankShot = () => ({ key: `n${++tmp}`, title: "", what: "", outfit: "", line: "", refLink: "" });
 
-function Editor({ token, initial, creators, onCancel, onSaved }) {
+function Editor({ token, initial, creators, onCancel, onSaved, onDirty }) {
   const known = creators.some((c) => c.slug === initial?.creator?.slug);
   const [creatorSlug, setCreatorSlug] = useState(initial ? (known ? initial.creator.slug : "__altra") : "");
   const [otherName, setOtherName] = useState(initial && !known ? initial.creator?.name || "" : "");
@@ -168,6 +182,10 @@ function Editor({ token, initial, creators, onCancel, onSaved }) {
   const [shots, setShots] = useState(initial?.shots?.length ? initial.shots.map((s) => ({ key: s.id, id: s.id, title: s.title, what: s.what || "", outfit: s.outfit || "", line: s.line || "", refLink: s.refLink || "", hasMedia: Boolean(s.ref || s.voice), takes: s.takes?.length || 0 })) : [blankShot()]);
   const [busy, setBusy] = useState(false);
   const [errs, setErrs] = useState([]);
+
+  const now = JSON.stringify([creatorSlug, otherName, title, deadline, note, shots.map(({ title: t, what, outfit, line, refLink }) => [t, what, outfit, line, refLink])]);
+  const start = useRef(now);
+  useEffect(() => { onDirty?.(now !== start.current); });
 
   const setShot = (i, patch) => setShots((xs) => xs.map((s, j) => (j === i ? { ...s, ...patch } : s)));
   const move = (i, d) => setShots((xs) => { const a = [...xs]; const j = i + d; if (j < 0 || j >= a.length) return a; [a[i], a[j]] = [a[j], a[i]]; return a; });
@@ -246,7 +264,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const [msg, setMsg] = useState(null);
   const [dl, setDl] = useState(null);
   const [dlNote, setDlNote] = useState(0);
-  if (error) return <Notice danger>{error.status === 404 ? "Richiesta non trovata (forse cancellata)." : error.message}</Notice>;
+  if (error && (!data || error.status === 404)) return <Notice danger>{error.status === 404 ? "Richiesta non trovata (forse cancellata)." : error.message}</Notice>;
   if (!data) return <div style={{ color: CP.textMuted, fontSize: 14 }}>Apro la richiesta…</div>;
 
   const origin = typeof window !== "undefined" ? window.location.origin : "";
@@ -254,8 +272,9 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   const reload = async () => { await mutate(); await onChanged(); };
   const copy = async (what) => {
     const text = what === "msg" ? whatsappText(data, link) : what === "redo" ? redoText(data, link) : link;
-    try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1800); } catch { setMsg("Non riesco a copiare: seleziona il link a mano."); }
-    if (!data.sentAt) { await send(`${API}/${token}`, "PATCH", { action: "sent" }).catch(() => {}); await reload(); }
+    try { await navigator.clipboard.writeText(text); setCopied(what); setTimeout(() => setCopied(null), 1800); } catch { setMsg(`Non riesco a copiare da solo. Il link è: ${link}`); return; }
+    // «mandata» solo se il messaggio è stato copiato davvero: il solo link non dice che è partito
+    if (what === "msg" && !data.sentAt) { await send(`${API}/${token}`, "PATCH", { action: "sent" }).catch(() => {}); await reload(); }
   };
   // Scarica i file uno dopo l'altro col loro nome. Si rilegge la richiesta: i link scadono.
   async function downloadAll() {
@@ -280,7 +299,9 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
   }
   async function taken() {
     setMsg(null);
-    try { await send(`${API}/${token}`, "PATCH", { action: "taken" }); await reload(); } catch (e) { setMsg(e.message); }
+    // solo ciò che si vede adesso: un file approvato nel frattempo da un'altra persona resta da montare
+    const paths = data.shots.flatMap((s) => s.takes.filter((t) => t.approved && !t.taken).map((t) => t.pathname));
+    try { await send(`${API}/${token}`, "PATCH", { action: "taken", paths }); await reload(); } catch (e) { setMsg(e.message); }
   }
   async function del() {
     try { await send(`${API}?t=${token}`, "DELETE"); await onDeleted(); } catch (e) { setMsg(e.message); }
@@ -310,7 +331,7 @@ function Detail({ token, onClose, onChanged, onEdit, onDeleted }) {
       <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
         <button style={data.sentAt ? BTN : BTN_PRIMARY} onClick={() => copy("msg")}>{copied === "msg" ? <Check size={14} /> : <MessageCircle size={14} />}{copied === "msg" ? "Messaggio copiato" : "Copia il messaggio per WhatsApp"}</button>
         <button style={BTN} onClick={() => copy("link")}>{copied === "link" ? <Check size={14} /> : <Copy size={14} />}{copied === "link" ? "Copiato" : "Copia il link"}</button>
-        <a style={BTN} href={link} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Apri come la vede lei</a>
+        <a style={BTN} href={`${link}?anteprima=1`} target="_blank" rel="noopener noreferrer"><ExternalLink size={14} />Apri come la vede lei</a>
         <button style={BTN} onClick={() => onEdit(data)}><Pencil size={14} />Modifica</button>
         {!confirmDel
           ? <button style={BTN} onClick={() => setConfirmDel(true)}><Trash2 size={14} />Cancella</button>
@@ -449,7 +470,7 @@ function ShotPanel({ token, s, total, onChanged, uploads }) {
                     <textarea style={{ ...input, minHeight: 64, resize: "vertical" }} value={note} onChange={(e) => setNote(e.target.value)} placeholder="Es. il viso è tagliato in alto: un passo indietro e più luce dalla finestra" autoFocus />
                   </label>
                   <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
-                    <button style={{ ...BTN_PRIMARY, opacity: busy || !note.trim() ? 0.6 : 1 }} disabled={busy || !note.trim()} onClick={() => review("redo")}>Manda la nota</button>
+                    <button style={{ ...BTN_PRIMARY, opacity: busy || !note.trim() ? 0.6 : 1 }} disabled={busy || !note.trim()} onClick={() => review("redo")}>Salva la nota</button>
                     <button style={BTN} onClick={() => { setRedoOpen(false); setNote(""); }}>Annulla</button>
                     <span style={small}>Giro {s.redoUsed + 1} di {MAX_REDO}</span>
                   </div>

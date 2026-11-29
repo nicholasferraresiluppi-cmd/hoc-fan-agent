@@ -9,10 +9,49 @@
 import { guessType, checkUploadRequest } from "./richieste-core.js";
 
 async function postJson(url, body) {
-  const r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) });
+  let r;
+  try { r = await fetch(url, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body) }); }
+  catch { throw Object.assign(new Error("Connessione assente. Controlla la rete e riprova."), { again: true }); }
   const j = await r.json().catch(() => null);
-  if (!r.ok || j?.ok === false || j?.error) throw new Error(j?.error || `Qualcosa non ha funzionato (${r.status}).`);
+  if (!r.ok || j?.ok === false || j?.error) throw Object.assign(new Error(j?.error || `Qualcosa non ha funzionato (${r.status}).`), { again: r.status >= 500 || r.status === 429 });
   return j;
+}
+
+// ── Conferme in sospeso ────────────────────────────────────────────────────
+// Il file è già nello spazio privato ma la conferma non è passata (rete caduta, pagina chiusa): si
+// tiene il suo nome su questo telefono e si riprova, invece di far ricaricare un video da 1 GB.
+const PEND_MS = 6 * 3600e3; // quanto vale il permesso di caricamento sul server
+const pendKey = (base) => `ric-pend:${base}`;
+function readPend(base) {
+  try { return (JSON.parse(localStorage.getItem(pendKey(base)) || "[]") || []).filter((p) => p?.pathname && Date.now() - p.at < PEND_MS); } catch { return []; }
+}
+function writePend(base, list) {
+  try { if (list.length) localStorage.setItem(pendKey(base), JSON.stringify(list)); else localStorage.removeItem(pendKey(base)); } catch { /* senza memoria locale si va avanti */ }
+}
+const dropPend = (base, pathname) => writePend(base, readPend(base).filter((p) => p.pathname !== pathname));
+const wait = (ms) => new Promise((r) => setTimeout(r, ms));
+
+async function confirm(base, pathname, waits) {
+  for (let i = 0; ; i++) {
+    try {
+      const out = await postJson(`${base}/file`, { pathname });
+      dropPend(base, pathname);
+      return out;
+    } catch (e) {
+      if (!e.again) { dropPend(base, pathname); throw e; }
+      if (i >= waits.length) throw Object.assign(new Error("Il video è arrivato ma la conferma non passa: tieni aperta la pagina, riprovo da sola appena torna la rete."), { pending: true });
+      await wait(waits[i]);
+    }
+  }
+}
+
+/** Riprova le conferme rimaste in sospeso su questo telefono. Ritorna quante sono andate a posto. */
+export async function retryPending(base) {
+  let done = 0;
+  for (const p of readPend(base)) {
+    try { await confirm(base, p.pathname, []); done++; } catch { /* resta in sospeso, o non vale più */ }
+  }
+  return done;
 }
 
 /**
@@ -39,16 +78,21 @@ export async function uploadMedia({ base, kind, shotId, file, onProgress }) {
     if (/content type/i.test(msg)) throw new Error("Formato del file non accettato.");
     throw new Error("Caricamento interrotto. Controlla la connessione e riprova.");
   }
-  return postJson(`${base}/file`, { pathname: slot.pathname });
+  writePend(base, [...readPend(base), { pathname: slot.pathname, at: Date.now() }]);
+  return confirm(base, slot.pathname, [1500, 4000, 10000]);
 }
 
 /** Tiene lo schermo acceso durante un caricamento lungo (dove il telefono lo permette). */
 export async function keepAwake() {
-  try {
-    if (typeof navigator !== "undefined" && navigator.wakeLock?.request) {
-      const lock = await navigator.wakeLock.request("screen");
-      return () => lock.release().catch(() => {});
-    }
-  } catch { /* non supportato o negato: si carica lo stesso */ }
-  return () => {};
+  if (typeof navigator === "undefined" || !navigator.wakeLock?.request) return () => {};
+  let lock = null, over = false;
+  const ask = async () => {
+    try { const l = await navigator.wakeLock.request("screen"); if (over) l.release().catch(() => {}); else lock = l; }
+    catch { /* negato o batteria scarica: si carica lo stesso */ }
+  };
+  // il telefono toglie il blocco quando si passa a un'altra app: al ritorno si richiede
+  const back = () => { if (document.visibilityState === "visible") ask(); };
+  document.addEventListener("visibilitychange", back);
+  await ask();
+  return () => { over = true; document.removeEventListener("visibilitychange", back); lock?.release().catch(() => {}); };
 }

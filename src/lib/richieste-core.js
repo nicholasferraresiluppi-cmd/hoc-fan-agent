@@ -128,10 +128,13 @@ export function reviewAllowed(state, verdict, reviews = []) {
   return { ok: true };
 }
 
-/** La modella può ancora caricare su questa ripresa? */
-export function canUpload(state, takesCount) {
+/**
+ * La modella può ancora caricare su questa ripresa? `fresh` = i suoi file non ancora giudicati: quelli
+ * già guardati non si possono togliere, contarli la chiuderebbe fuori proprio quando deve rifare.
+ */
+export function canUpload(state, fresh) {
   if (state === "approvata") return { ok: false, error: "Questa ripresa è già approvata." };
-  if (takesCount >= MAX_TAKES_PER_SHOT) return { ok: false, error: `Al massimo ${MAX_TAKES_PER_SHOT} file per ripresa: togline uno prima di caricarne un altro.` };
+  if (fresh >= MAX_TAKES_PER_SHOT) return { ok: false, error: `Al massimo ${MAX_TAKES_PER_SHOT} file nuovi per ripresa: togline uno prima di caricarne un altro.` };
   return { ok: true };
 }
 
@@ -162,9 +165,12 @@ export function requestState(rec, files = []) {
   return { state, counts: by, total: n, delivered: by.da_vedere + by.approvata };
 }
 
-/** In ritardo: scadenza passata e la modella non ha ancora caricato tutto. */
-export function isLate(rec, state, now = Date.now()) {
-  return Boolean(rec?.deadline) && ts(rec.deadline) < now && !["consegnata", "approvata"].includes(state);
+/**
+ * In ritardo: scadenza passata e c'è ancora una ripresa MAI caricata. Una ripresa da rifare non è un
+ * ritardo: lei l'aveva consegnata, e il rifacimento non ha una scadenza sua.
+ */
+export function isLate(rec, counts, now = Date.now()) {
+  return Boolean(rec?.deadline) && ts(rec.deadline) < now && (counts?.da_girare || 0) > 0;
 }
 
 export function linkState(rec, now = Date.now()) {
@@ -277,7 +283,15 @@ export function newUploadPathname(randomHex, kind, contentType, name = "") {
   const nice = slugify(name).replace(/-+$/, "");
   return nice ? `${UPLOAD_PREFIX}${kind}/${randomHex}/${nice}.${ext}` : `${UPLOAD_PREFIX}${kind}/${randomHex}.${ext}`;
 }
-export const takeName = (rec, shot, version) => [slugify(rec?.creator?.name).slice(0, 18), slugify(rec?.title).slice(0, 18), (rec?.shots || []).findIndex((x) => x.id === shot?.id) + 1, slugify(shot?.title).slice(0, 14), `v${version}`].filter(Boolean).join("-");
+// Il titolo si accorcia in mezzo, mai in fondo: il numero della settimana deve restare («…-48» e «…-49»
+// altrimenti danno lo stesso nome di file).
+function shortTitle(title, max = 18) {
+  const s = slugify(title);
+  if (s.length <= max) return s;
+  const end = s.match(/-(\d{1,4})$/)?.[0] || "";
+  return s.slice(0, max - end.length).replace(/-+$/, "") + end;
+}
+export const takeName = (rec, shot, version) => [slugify(rec?.creator?.name).slice(0, 18), shortTitle(rec?.title), (rec?.shots || []).findIndex((x) => x.id === shot?.id) + 1, slugify(shot?.title).slice(0, 14), `v${version}`].filter(Boolean).join("-");
 export function isUploadPathname(p) {
   return typeof p === "string" && /^richieste\/(take|ref|voce)\/[a-f0-9]{32}(\/[a-z0-9-]{1,60})?\.(mp4|mov|m4v|webm|jpg|png|heic|heif|m4a|mp3|ogg|aac)$/.test(p);
 }
@@ -344,11 +358,12 @@ export function firstName(name) {
 
 export function whatsappText(rec, link, now = Date.now()) {
   const n = rec?.shots?.length || 0;
+  const someRef = (rec?.shots || []).filter((s) => s.ref || s.refLink).length;
   const dl = deadlineText(rec?.deadline, now);
   const hi = firstName(rec?.creator?.name);
   return [
     `Ciao${hi ? " " + hi : ""}! 🤍`,
-    `Ecco le riprese di «${rec?.title || "questa settimana"}»: ${n} ${n === 1 ? "ripresa" : "riprese"}, ognuna con il video di esempio e cosa fare.`,
+    `Ecco le riprese di «${rec?.title || "questa settimana"}»: ${n} ${n === 1 ? "ripresa" : "riprese"}, ${someRef === 0 ? "con scritto cosa fare" : someRef === n ? `${n === 1 ? "" : "ognuna "}con il video di esempio e cosa fare` : "con scritto cosa fare e, dove c'è, il video di esempio"}.`,
     `Le carichi dal telefono direttamente da qui, ${dl.late ? "appena puoi" : dl.text}:`,
     link,
   ].join("\n");
@@ -381,7 +396,7 @@ export function publicShots(rec, files = []) {
       state,
       redoNote: state === "da_rifare" || (state === "da_vedere" && last?.verdict === "redo") ? last?.note || "" : "",
       takes: takes.map((t) => ({ pathname: t.pathname, at: t.at, family: familyOf(t.contentType), size: t.size, removable: takeRemovable(t, reviews) })),
-      upload: canUpload(state, takes.length),
+      upload: canUpload(state, takes.filter((t) => takeRemovable(t, reviews)).length),
     };
   });
 }

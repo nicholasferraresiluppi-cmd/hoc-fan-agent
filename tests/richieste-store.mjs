@@ -124,7 +124,8 @@ await t("da scaricare: solo le versioni buone, col loro nome, finché non passan
   assert.deepEqual(s.takes.map((x) => x.approved), [false, true]);
   assert.match(p2, /^richieste\/take\/[a-f0-9]{32}\/giulia-amici-reel-48-1-aggancio-in-ca-v2\.mp4$/);
   assert.equal((await R.girato("Giulia Amici")).find((g) => g.token === token).toEdit, 1);
-  assert.ok((await R.markTaken(token, "smm")).ok);
+  assert.equal((await R.markTaken(token, "smm", [p1])).ok, false, "una versione scartata non si segna");
+  assert.ok((await R.markTaken(token, "smm", [p2])).ok);
   assert.equal((await R.girato("Giulia Amici")).some((g) => g.token === token), false);
   assert.equal((await stato(token)).takes[1].taken, true);
 });
@@ -132,6 +133,45 @@ await t("la modella non vede chi ha giudicato né i file visti", async () => {
   const { token, ids } = await nuova(["A"]); const { p } = await carica(token, ids[0]); await giudica(token, ids[0], "redo", [p]);
   const s = JSON.stringify(await R.openForModel(token));
   assert.equal(/"by"|"smm"|reviews/.test(s), false);
+});
+await t("segnare il montaggio non prende i file approvati nel frattempo", async () => {
+  const { token, ids } = await nuova(); const { p: a } = await carica(token, ids[0]); const { p: b } = await carica(token, ids[1]);
+  await giudica(token, ids[0], "ok", [a]); // chi scarica vede solo questo
+  await giudica(token, ids[1], "ok", [b]); // approvato da un'altra persona subito dopo
+  assert.ok((await R.markTaken(token, "smm", [a])).ok);
+  assert.deepEqual([(await stato(token, 0)).takes[0].taken, (await stato(token, 1)).takes[0].taken], [true, false]);
+});
+await t("conferma ripetuta dopo una risposta persa: stesso sì, nessun doppione né secondo avviso", async () => {
+  const { token, ids } = await nuova(["A"]); const p = await slot(token, ids[0]);
+  const x = await R.confirmUpload(token, p, "modella"), y = await R.confirmUpload(token, p, "modella");
+  assert.ok(x.ok && y.ok); assert.equal(x.justDelivered, true); assert.equal(y.justDelivered, false);
+  assert.equal((await stato(token)).takes.length, 1);
+  assert.equal((await R.confirmUpload((await nuova()).token, p, "modella")).ok, false, "non vale per un'altra richiesta");
+});
+await t("l'anteprima di chi lavora nell'app non conta come apertura", async () => {
+  const { token } = await nuova();
+  assert.equal((await R.openForModel(token, { preview: true })).link, "open");
+  assert.equal((await R.getRecord(token)).openedAt, null);
+  await R.openForModel(token);
+  assert.ok((await R.getRecord(token)).openedAt);
+});
+await t("avviso di consegna: riparte se la richiesta torna incompleta", async () => {
+  const { token, ids } = await nuova(["A"]);
+  const { p, r } = await carica(token, ids[0]); assert.equal(r.justDelivered, true);
+  assert.equal((await carica(token, ids[0])).r.justDelivered, false, "una versione in più non avvisa di nuovo");
+  for (const x of (await stato(token)).takes) assert.ok((await R.removeTake(token, x.pathname)).ok);
+  assert.ok(p); assert.equal((await carica(token, ids[0])).r.justDelivered, true, "tolto e ricaricato");
+  const rec = await R.getRecord(token);
+  assert.ok((await R.updateRequest(token, { ...base(), shots: [...rec.shots, { title: "B" }] }, "smm")).ok);
+  const [, idB] = (await R.getRecord(token)).shots.map((s) => s.id);
+  assert.equal((await carica(token, idB)).r.justDelivered, true, "ripresa aggiunta dopo la consegna");
+});
+await t("otto file già giudicati non chiudono fuori chi deve rifare", async () => {
+  const { token, ids } = await nuova(["A"]);
+  const ps = []; for (let i = 0; i < 8; i++) ps.push((await carica(token, ids[0])).p);
+  assert.equal((await R.requestSlot(token, { kind: "take", shotId: ids[0], contentType: "video/mp4", size: 9 }, "modella")).ok, false);
+  assert.ok((await giudica(token, ids[0], "redo", ps)).ok);
+  assert.ok((await R.requestSlot(token, { kind: "take", shotId: ids[0], contentType: "video/mp4", size: 9 }, "modella")).ok);
 });
 console.log(`richieste-store: ${n} test ok`);
 process.exit(0);

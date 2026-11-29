@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import {
   shotState, requestState, reviewAllowed, canUpload, takeRemovable, isLate, linkState, expiresFor, deadlineText,
   sanitizeRequest, removedShotsWithTakes, newUploadPathname, isUploadPathname, kindOfPathname, checkUploadRequest,
-  sniffMedia, sniffMatches, guessType, whatsappText, redoText, isJudged, approvedTakes, publicShots, slugify, MAX_REDO, MAX_SHOTS, MAX_TAKES_PER_SHOT,
+  takeName, sniffMedia, sniffMatches, guessType, whatsappText, redoText, isJudged, approvedTakes, publicShots, slugify, MAX_REDO, MAX_SHOTS, MAX_TAKES_PER_SHOT,
   MAX_BYTES, LINK_GRACE_DAYS, DAY_MS,
 } from "../src/lib/richieste-core.js";
 
@@ -88,9 +88,10 @@ t("le riprese di un'altra ripresa non contano", () => {
   assert.equal(r.delivered, 0);
 });
 t("in ritardo: scadenza passata e non tutto caricato", () => {
-  assert.equal(isLate({ deadline: 100 }, "in_corso", 200), true);
-  assert.equal(isLate({ deadline: 100 }, "consegnata", 200), false);
-  assert.equal(isLate({ deadline: 300 }, "in_corso", 200), false);
+  assert.equal(isLate({ deadline: 100 }, { da_girare: 1 }, 200), true);
+  assert.equal(isLate({ deadline: 100 }, { da_girare: 0, da_vedere: 2 }, 200), false);
+  assert.equal(isLate({ deadline: 100 }, { da_girare: 0, da_rifare: 1 }, 200), false, "un rifacimento non è un ritardo");
+  assert.equal(isLate({ deadline: 300 }, { da_girare: 1 }, 200), false);
 });
 t("link: aperto fino a 21 giorni dopo la scadenza", () => {
   assert.equal(expiresFor(1000), 1000 + LINK_GRACE_DAYS * DAY_MS);
@@ -230,6 +231,18 @@ t("messaggio WhatsApp: nome, numero di riprese, scadenza e link", () => {
   assert.match(txt, /entro domani alle 18:00/);
   assert.match(txt, /https:\/\/x\/richiesta\/abc$/);
   assert.doesNotMatch(txt, /responsabile|board|soci/i);
+});
+t("messaggio WhatsApp: l'esempio si promette solo se c'è", () => {
+  const txt = (shots) => whatsappText({ title: "X", deadline: NOW + 9e8, shots }, "l", NOW).split("\n")[1];
+  assert.match(txt([{ refLink: "https://a" }, { ref: {} }]), /ognuna con il video di esempio/);
+  assert.doesNotMatch(txt([{}, {}]), /video di esempio/);
+  assert.match(txt([{ ref: {} }, {}]), /dove c'è, il video di esempio/);
+});
+t("nome del file: due settimane diverse non hanno lo stesso nome", () => {
+  const nome = (title) => takeName({ creator: { name: "Giulia Amici" }, title, shots: [{ id: "a" }] }, { id: "a", title: "Aggancio" }, 1);
+  assert.notEqual(nome("Reel della settimana 48"), nome("Reel della settimana 49"));
+  assert.match(nome("Reel della settimana 48"), /-48-1-aggancio-v1$/);
+  assert.match(nome("Reel 48"), /^giulia-amici-reel-48-1-aggancio-v1$/);
 });
 t("vista della modella: niente dati interni, nota di rifacimento solo quando serve", () => {
   const r = { token: HEX, createdBy: "user_123", shots: [{ id: "00000001", title: "A", what: "w", ref: { pathname: "richieste/ref/a.mp4", contentType: "video/mp4" } }], reviews: { "00000001": [{ verdict: "redo", note: "più luce", at: 20, by: "user_123" }] } };

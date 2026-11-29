@@ -159,6 +159,8 @@ export async function updateRequest(token, input, by, now = Date.now()) {
       await kv.hdel(K.media(token), ...gone.flatMap((s) => [`${s.id}:ref`, `${s.id}:voce`]));
       await removeBlobs(gone.flatMap((s) => [s.ref?.pathname, s.voice?.pathname]));
     }
+    const now2 = await getRecord(token);
+    if (now2) await rearmNotice(now2, await listFiles(token));
     return { ok: true };
   } finally {
     if ((await kv.get(K.lock(token)).catch(() => null)) === lock) await kv.del(K.lock(token)).catch(() => {});
@@ -171,11 +173,14 @@ export async function markSent(token, now = Date.now()) {
   return { ok: true };
 }
 
-/** Segna passati al montaggio i file approvati (solo quelli che lo sono davvero). */
-export async function markTaken(token, by, now = Date.now()) {
+/**
+ * Segna passati al montaggio i file approvati che chi segna ha davanti (`paths`): uno approvato nel
+ * frattempo da un'altra persona resta da montare, perché nessuno l'ha scaricato.
+ */
+export async function markTaken(token, by, paths, now = Date.now()) {
   const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
   if (!rec) return { ok: false, status: 404, error: "Richiesta non trovata." };
-  const good = approvedFiles(rec, files);
+  const good = approvedFiles(rec, files).filter((f) => (Array.isArray(paths) ? paths.includes(f.pathname) : false));
   if (!good.length) return { ok: false, status: 409, error: "Non ci sono file approvati." };
   await kv.hset(K.taken(token), Object.fromEntries(good.map((f) => [f.pathname, JSON.stringify({ at: now, by: by || null })])));
   return { ok: true, n: good.length };
@@ -188,7 +193,7 @@ function summary(rec, files, takenH, now) {
   const good = approvedFiles(rec, files);
   return {
     token: rec.token, creator: rec.creator, title: rec.title, deadline: rec.deadline,
-    deadlineText: deadlineText(rec.deadline, now), late: isLate(rec, st.state, now),
+    deadlineText: deadlineText(rec.deadline, now), late: isLate(rec, st.counts, now),
     state: st.state, counts: st.counts, total: st.total, delivered: st.delivered,
     createdAt: rec.createdAt, updatedAt: rec.updatedAt, sentAt: rec.sentAt, openedAt: rec.openedAt, lastSeenAt: rec.lastSeenAt,
     lastUploadAt: files.filter((f) => f.kind === "take").reduce((m, f) => Math.max(m, Number(f.at) || 0), 0) || null,
@@ -284,15 +289,16 @@ export async function removeShotMedia(token, sid, kind) {
 
 // ── Lato modella (il token è l'auth) ───────────────────────────────────────
 const SEEN_EVERY_MS = 10 * 60 * 1000;
-export async function openForModel(token, now = Date.now()) {
+// `preview` = l'ha aperta chi lavora nell'app («Apri come la vede lei»): non è una visita della modella
+export async function openForModel(token, { preview = false } = {}, now = Date.now()) {
   if (!validToken(token)) return { link: "invalid" };
   const [rec, files] = await Promise.all([getRecord(token), listFiles(token)]);
   const link = linkState(rec, now);
   if (link === "invalid") return { link };
   if (link === "expired") return { link, title: rec.title };
   const visit = [];
-  if (!rec.openedAt) visit.push(kv.hsetnx(K.meta(token), "openedAt", now));
-  if (!rec.lastSeenAt || now - rec.lastSeenAt > SEEN_EVERY_MS) visit.push(kv.hset(K.meta(token), { lastSeenAt: now }));
+  if (!preview && !rec.openedAt) visit.push(kv.hsetnx(K.meta(token), "openedAt", now));
+  if (!preview && (!rec.lastSeenAt || now - rec.lastSeenAt > SEEN_EVERY_MS)) visit.push(kv.hset(K.meta(token), { lastSeenAt: now }));
   const shots = publicShots(rec, files);
   const [, urls] = await Promise.all([
     Promise.all(visit),
@@ -335,7 +341,15 @@ export async function removeTake(token, pathname, now = Date.now()) {
     return { ok: false, status: 409, error: "Questo file è già stato guardato: non si può più togliere." };
   }
   await removeBlobs(pathname);
+  if (after) await rearmNotice(after, await listFiles(token));
   return { ok: true };
+}
+
+// ── Avviso «ha caricato tutto»: uno per giro, e di nuovo se la richiesta torna incompleta
+const giroOf = (rec) => Object.values(rec.reviews || {}).reduce((n, list) => n + redoCount(list), 0);
+async function rearmNotice(rec, files) {
+  if (requestState(rec, files).state === "consegnata") return;
+  await kv.hdel(K.meta(rec.token), `notice:${giroOf(rec)}`).catch(() => {});
 }
 
 // ── Caricamenti (comuni ai due lati) ───────────────────────────────────────
@@ -360,7 +374,7 @@ export async function requestSlot(token, { kind, shotId: sid, contentType, size 
     const files = await listFiles(token);
     const takes = takesOf(files, sid);
     name = takeName(rec, shot, takes.length + 1);
-    const up = canUpload(shotState(takes, rec.reviews?.[sid]), takes.length);
+    const up = canUpload(shotState(takes, rec.reviews?.[sid]), takes.filter((t) => takeRemovable(t, rec.reviews?.[sid])).length);
     if (!up.ok) return { ok: false, status: 409, error: up.error };
   }
   const n = await kv.incr(K.slots(token));
@@ -417,7 +431,12 @@ async function firstBytes(pathname, n = 64) {
 export async function confirmUpload(token, pathname, side, now = Date.now()) {
   if (!isUploadPathname(pathname)) return { ok: false, status: 400, error: "Richiesta non valida." };
   const slot = await kv.get(K.slot(pathname));
-  if (!slot || slot.token !== token || slot.side !== side) return { ok: false, status: 404, error: "Caricamento non trovato: riprova." };
+  if (!slot || slot.token !== token || slot.side !== side) {
+    // la conferma era già riuscita e si è persa la risposta: chi la ripete riceve lo stesso sì
+    const done = side === "modella" ? parse(await kv.hget(K.files(token), pathname)) : null;
+    if (done) return { ok: true, file: { pathname, ...done }, justDelivered: false };
+    return { ok: false, status: 404, error: "Caricamento non trovato: riprova." };
+  }
   let meta;
   try { const { head } = await sdk(); meta = await head(pathname); } catch { meta = null; }
   if (!meta?.size) return { ok: false, status: 404, error: "Il file non è arrivato: riprova." };
@@ -447,8 +466,7 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
     let justDelivered = false;
     if (requestState(rec, files).state === "consegnata") {
       // un avviso solo per giro, anche se gli ultimi due file arrivano insieme
-      const giro = Object.values(rec.reviews).reduce((n, list) => n + redoCount(list), 0);
-      justDelivered = Boolean(await kv.hsetnx(K.meta(token), `notice:${giro}`, Date.now()));
+      justDelivered = Boolean(await kv.hsetnx(K.meta(token), `notice:${giroOf(rec)}`, Date.now()));
     }
     return { ok: true, file: { pathname, ...file }, justDelivered };
   }
