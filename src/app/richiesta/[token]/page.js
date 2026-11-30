@@ -14,8 +14,9 @@
  */
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
-import { uploadMedia, keepAwake, retryPending, stillPending } from "@/lib/richieste-upload-client";
+import { uploadMedia, keepAwake, retryPending, stillPending, dropUpload } from "@/lib/richieste-upload-client";
 import { fmtBytes, firstName } from "@/lib/richieste-core";
+import { createQueue, etaSeconds, etaText, stalled, progressText, inAppBrowser } from "@/lib/richieste-queue";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
 const STATE_LABEL = { da_girare: "Da girare", da_rifare: "Da rifare", da_vedere: "Caricata", approvata: "Approvata" };
@@ -26,7 +27,8 @@ const GONE = "Questo file non è stato registrato in tempo: caricalo di nuovo.";
 export default function RichiestaModella() {
   const { token } = useParams();
   const [load, setLoad] = useState({ status: "loading" });
-  const [busy, setBusy] = useState({}); // shotId → { pct, err }
+  const [q, setQ] = useState({ items: [], active: null, total: 0, done: 0 });
+  const queue = useRef(null);
   const [inlineErr, setInlineErr] = useState(null);
   const alertInline = (m) => { setInlineErr(m); setTimeout(() => setInlineErr(null), 5000); };
 
@@ -54,18 +56,18 @@ export default function RichiestaModella() {
     let running = null; // uno alla volta: due insieme si smentirebbero a vicenda
     const settle = () => (running ||= settleOnce().finally(() => { running = null; }));
     const settleOnce = async () => {
-      const { done, failed, left } = await retryPending(API(token));
-      const known = new Set([...done, ...failed, ...left].map((p) => p.pathname));
-      setBusy((b) => {
-        const n = { ...b };
-        for (const [id, v] of Object.entries(b)) if (v?.pending) { if (known.has(v.pathname)) delete n[id]; else if (!stillPending(API(token), v.pathname)) n[id] = { err: GONE }; }
-        for (const p of failed) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: p.error };
-        for (const p of left) if (p.shotId && n[p.shotId]?.pct == null) n[p.shotId] = { err: WAITING, pending: true, pathname: p.pathname };
-        return n;
-      });
+      const out = await retryPending(API(token));
+      const { done } = out;
+      queue.current?.settle(out, (p) => stillPending(API(token), p), GONE);
       if (done.length) await refresh();
       return done.length;
     };
+    queue.current = createQueue({
+      run: (it, { signal, onProgress, onUploaded }) => uploadMedia({ base: API(token), kind: "take", shotId: it.shotId, file: it.file, memo: it.memo, signal, onBytes: onProgress, onUploaded }),
+      onChange: setQ,
+      onDone: () => refresh(),
+      onDrop: (it) => dropUpload(API(token), it.memo.pathname),
+    });
     refresh().then(settle);
     // Chi rientra dopo ore (o il giorno dopo, con la scheda ancora in memoria) trova video fermi e
     // stati vecchi: al ritorno si rilegge, e si riprovano le conferme rimaste a metà.
@@ -74,25 +76,15 @@ export default function RichiestaModella() {
       const done = uploadingRef.current ? 0 : await settle();
       if (!done && Date.now() - lastRead.current > 60_000) refresh();
     };
-    const tick = setInterval(() => { if (pendingRef.current && !uploadingRef.current) settle(); }, 45_000);
+    const tick = setInterval(() => {
+      if (pendingRef.current && !uploadingRef.current) settle();
+    }, 45_000);
     document.addEventListener("visibilitychange", back);
     window.addEventListener("pageshow", back);
     window.addEventListener("online", back);
-    return () => { clearInterval(tick); document.removeEventListener("visibilitychange", back); window.removeEventListener("pageshow", back); window.removeEventListener("online", back); };
+    const mine = queue.current;
+    return () => { mine.stop(); clearInterval(tick); document.removeEventListener("visibilitychange", back); window.removeEventListener("pageshow", back); window.removeEventListener("online", back); };
   }, [refresh, token]);
-
-  async function onFile(shot, file) {
-    if (!file) return;
-    setBusy((b) => ({ ...b, [shot.id]: { pct: 0 } }));
-    const release = await keepAwake();
-    try {
-      await uploadMedia({ base: API(token), kind: "take", shotId: shot.id, file, onProgress: (pct) => setBusy((b) => ({ ...b, [shot.id]: { pct } })) });
-      setBusy((b) => { const n = { ...b }; delete n[shot.id]; return n; });
-      await refresh();
-    } catch (e) {
-      setBusy((b) => ({ ...b, [shot.id]: e.pending ? { err: WAITING, pending: true, pathname: e.pathname } : { err: e.message, retry: e.again ? file : null } }));
-    } finally { release(); }
-  }
 
   async function removeTake(pathname) {
     try {
@@ -102,9 +94,18 @@ export default function RichiestaModella() {
       await refresh();
     } catch (e) { alertInline(e.message); }
   }
-  const uploading = Object.values(busy).some((b) => b && b.pct != null);
-  uploadingRef.current = uploading;
-  pendingRef.current = Object.values(busy).some((b) => b?.pending);
+  const uploading = q.items.some((x) => ["queued", "up", "confirm"].includes(x.status));
+  uploadingRef.current = Boolean(q.active);
+  pendingRef.current = q.items.some((x) => x.status === "pending");
+  // schermo acceso finché c'è qualcosa da caricare, e un giro ogni due secondi per dire «la rete è lenta»
+  const [, beat] = useState(0);
+  useEffect(() => {
+    if (!uploading) return undefined;
+    let release = () => {}, over = false;
+    keepAwake().then((f) => { if (over) f(); else release = f; });
+    const id = setInterval(() => beat((n) => n + 1), 2000);
+    return () => { over = true; release(); clearInterval(id); };
+  }, [uploading]);
   useEffect(() => {
     if (!uploading) return undefined;
     const warn = (e) => { e.preventDefault(); e.returnValue = ""; };
@@ -122,14 +123,44 @@ export default function RichiestaModella() {
         {load.status === "expired" && <div className="card msg"><h2>Questo link è scaduto</h2><p className="muted">Chiedine uno nuovo a chi te l'ha mandato.</p></div>}
         {load.status === "error" && <div className="card msg"><h2>Non riesco ad aprire la pagina</h2><p className="muted">{load.error || "Controlla la connessione e riprova."}</p><button className="btn ghost" onClick={refresh}>Riprova</button></div>}
         {load.status === "ready" && load.stale && <div className="card stale small" role="status">Non riesco ad aggiornare la pagina: quello che vedi potrebbe non essere l&apos;ultimo. <button className="link" onClick={refresh}>Riprova</button></div>}
-        {load.status === "ready" && <Ready d={load.data} busy={busy} onFile={onFile} onRemove={removeTake} />}
-        {inlineErr && <div className="toast" role="alert">{inlineErr}</div>}
+        {load.status === "ready" && <Ready d={load.data} q={q} queue={queue.current} onRemove={removeTake} />}
+        {uploading && <UploadBar q={q} />}
+        {inlineErr && <div className={`toast${uploading ? " up" : ""}`} role="alert">{inlineErr}</div>}
       </main>
     </div>
   );
 }
 
-function Ready({ d, busy, onFile, onRemove }) {
+/** In fondo allo schermo, sempre visibile: a che punto è la coda, qualunque ripresa stia guardando. */
+function UploadBar({ q }) {
+  const it = q.items.find((x) => x.id === q.active);
+  const n = Math.min(q.done + 1, q.total || 1);
+  const eta = it ? etaText(etaSeconds(it)) : "";
+  return (
+    <div className="upbar">
+      {/* lo legge lo screen reader: solo quando cambia il file, non a ogni secondo */}
+      <span role="status"><strong>{q.total > 1 ? `Carico ${n} di ${q.total}` : "Carico il video"}</strong>{it?.title ? ` · ${it.title}` : ""}</span>
+      <span className="small">{it && stalled(it) ? "La rete è lenta o assente: riprendo da dove ero." : `${eta ? `${eta[0].toUpperCase()}${eta.slice(1)}. ` : ""}Tieni aperta questa pagina.`}</span>
+    </div>
+  );
+}
+
+/** Dentro Instagram e simili la pagina può chiudersi da sola a metà caricamento: meglio dirlo prima. */
+function InAppNotice() {
+  const [app, setApp] = useState(null);
+  const [copied, setCopied] = useState(false);
+  useEffect(() => { setApp(inAppBrowser(navigator.userAgent)); }, []);
+  if (!app) return null;
+  const copy = async () => { try { await navigator.clipboard.writeText(window.location.href); setCopied(true); } catch { setCopied(false); } };
+  return (
+    <div className="card inapp">
+      <p><strong>Sei dentro {app}.</strong> Per caricare i video apri la pagina nel browser del telefono: tocca i tre puntini in alto e scegli «Apri nel browser».</p>
+      <button className="btn ghost small-btn" onClick={copy}>{copied ? "Link copiato" : "Copia il link"}</button>
+    </div>
+  );
+}
+
+function Ready({ d, q, queue, onRemove }) {
   const hi = firstName(d.creatorName);
   const pct = d.total ? Math.round((d.delivered / d.total) * 100) : 0;
   const allIn = d.total > 0 && d.delivered === d.total;
@@ -139,6 +170,7 @@ function Ready({ d, busy, onFile, onRemove }) {
   const missing = d.counts?.da_girare || 0;
   return (
     <>
+      <InAppNotice />
       <header className="head">
         <p className="eyebrow">{hi ? `Ciao ${hi}` : "Le tue riprese"}</p>
         <h1>{d.title}</h1>
@@ -160,15 +192,20 @@ function Ready({ d, busy, onFile, onRemove }) {
       <p className="small muted rule-line">Le modifiche te le chiediamo solo su ciò che è scritto qui. Dove c'è un video di esempio, guardalo prima di girare.</p>
 
       <ol className="shots">
-        {d.shots.map((s) => <Shot key={s.id} s={s} total={d.total} b={busy[s.id]} onFile={onFile} onRemove={onRemove} uploads={d.uploads} />)}
+        {d.shots.map((s) => <Shot key={s.id} s={s} total={d.total} q={q} mine={q.items.filter((x) => x.shotId === s.id)} queue={queue} onRemove={onRemove} uploads={d.uploads} />)}
       </ol>
-      <p className="small muted center">Puoi chiudere la pagina e riaprire lo stesso link quando vuoi: ciò che hai caricato resta qui.</p>
+      <p className="small muted center">{q.items.length ? "Quando ha finito di caricare puoi" : "Puoi"} chiudere la pagina e riaprire lo stesso link quando vuoi: ciò che hai caricato resta qui.</p>
     </>
   );
 }
 
-function Shot({ s, total, b, onFile, onRemove, uploads }) {
-  const uploadingHere = b && b.pct != null;
+function Shot({ s, total, q, mine, queue, onRemove, uploads }) {
+  const uploadingHere = mine.some((x) => ["queued", "up", "confirm"].includes(x.status));
+  const waiting = mine.some((x) => x.status === "pending");
+  const [preparing, setPreparing] = useState(false); // ha toccato «carica»: il telefono prepara i video
+  // «annulla» nella galleria: React non passa l'evento cancel degli input, si ascolta a mano
+  useEffect(() => { if (!preparing) return undefined; const id = setTimeout(() => setPreparing(false), 120_000); return () => clearTimeout(id); }, [preparing]);
+  const picker = useCallback((el) => { el?.addEventListener("cancel", () => setPreparing(false)); }, []);
   const label = STATE_LABEL[s.state];
   const [removing, setRemoving] = useState(null); // pathname di cui si chiede conferma
   return (
@@ -216,24 +253,48 @@ function Shot({ s, total, b, onFile, onRemove, uploads }) {
         </div>
       )}
 
-      {uploadingHere && (
-        <div className="uploading" role="status">
-          <div className="bar"><span style={{ width: `${b.pct}%` }} /></div>
-          <span className="small">Carico… {b.pct}% · tieni aperta questa pagina finché non arriva in fondo</span>
-        </div>
+      {mine.length > 0 && (
+        <ul className="queue">
+          {mine.map((x) => <QueueItem key={x.id} x={x} active={x.id === q.active} queue={queue} />)}
+        </ul>
       )}
-      {b?.err && <p className="err small" role="alert">{b.err}</p>}
-      {b?.retry && !uploadingHere && <button className="btn" onClick={() => onFile(s, b.retry)}>Riprova con lo stesso file</button>}
       {!uploadingHere && s.upload && !s.upload.ok && s.state !== "approvata" && <p className="small muted">{s.upload.error}</p>}
 
-      {!uploadingHere && !b?.pending && s.upload?.ok && uploads && (
-        <label className={`btn upload${s.takes.length ? " ghost" : ""}`}>
-          {s.state === "da_rifare" ? "Carica la nuova versione" : s.takes.length ? "Carica un'altra versione" : "Carica la ripresa"}
-          <input type="file" accept="video/*,image/*" onChange={(e) => { const f = e.target.files?.[0]; e.target.value = ""; onFile(s, f); }} />
+      {!waiting && s.upload?.ok && uploads && (
+        <label className={`btn upload${s.takes.length || uploadingHere ? " ghost" : ""}`} onClick={() => setPreparing(true)}>
+          {uploadingHere ? "Aggiungi altri file" : s.state === "da_rifare" ? "Carica la nuova versione" : s.takes.length ? "Carica un'altra versione" : "Carica la ripresa"}
+          <input type="file" accept="video/*,image/*" multiple
+            ref={picker} onClick={(e) => e.stopPropagation()}
+            onChange={(e) => { const fs = [...(e.target.files || [])]; e.target.value = ""; setPreparing(false); if (fs.length) queue?.add({ id: s.id, title: s.title }, fs); }} />
         </label>
       )}
+      {preparing && <p className="small muted">Se il video è lungo, il telefono ci mette un po&apos; a prepararlo: aspetta qui.</p>}
       {!uploads && <p className="small muted">Il caricamento non è attivo in questo momento: riprova più tardi.</p>}
       {s.state === "da_vedere" && !uploadingHere && <p className="small muted">La stiamo guardando. Se serve rifarla te la segniamo qui con una nota.</p>}
+    </li>
+  );
+}
+
+function QueueItem({ x, active, queue }) {
+  const pct = x.size ? Math.min(100, Math.round(((x.loaded || 0) / x.size) * 100)) : 0;
+  const eta = active ? etaText(etaSeconds(x)) : "";
+  if (x.status === "pending") return <li className="qi"><p className="small">{WAITING}</p></li>;
+  if (x.status === "err") return (
+    <li className="qi">
+      <p className="err small" role="alert">{x.name ? `${x.name}: ` : ""}{x.err}</p>
+      <div className="qa">
+        {x.file && x.again && <button className="btn small-btn" onClick={() => queue?.retry(x.id)}>Riprova con lo stesso file</button>}
+        <button className="link tap" onClick={() => queue?.cancel(x.id)}>Togli dall&apos;elenco</button>
+      </div>
+    </li>
+  );
+  return (
+    <li className="qi">
+      <div className="qh small"><span className="qn">{x.name}</span>{x.status !== "confirm" && <button className="link tap" onClick={() => queue?.cancel(x.id)}>{x.status === "up" ? "Annulla" : "Togli"}</button>}</div>
+      {x.status === "queued" && <p className="small muted">In fila · {fmtBytes(x.size)}</p>}
+      {x.status !== "queued" && <div className="bar"><span style={{ width: `${x.status === "confirm" ? 100 : pct}%` }} /></div>}
+      {x.status === "up" && <p className="small">{stalled(x) ? "La rete è lenta o assente: riprendo da dove ero." : `${progressText(x.loaded || 0, x.size)}${eta ? ` · ${eta}` : ""}`}</p>}
+      {x.status === "confirm" && <p className="small">Arrivato, lo registro…</p>}
     </li>
   );
 }
@@ -246,7 +307,7 @@ body { background: #F5F4F0; }
   min-height:100vh; background:var(--bg); color:var(--ink); color-scheme: light;
   font-family: var(--cp-font), Inter, -apple-system, system-ui, "Segoe UI", sans-serif; font-size:16px; line-height:1.55; -webkit-font-smoothing:antialiased; }
 .ric *{ box-sizing:border-box; }
-.ric .wrap{ max-width:720px; margin:0 auto; padding: 18px max(16px, env(safe-area-inset-right,0px)) 64px max(16px, env(safe-area-inset-left,0px)); display:grid; gap:18px; }
+.ric .wrap{ max-width:720px; margin:0 auto; padding: 18px max(16px, env(safe-area-inset-right,0px)) 120px max(16px, env(safe-area-inset-left,0px)); display:grid; gap:18px; }
 .ric h1,.ric h2{ margin:0; letter-spacing:-0.015em; text-wrap:balance; }
 .ric h1{ font-size:clamp(1.7rem,6vw,2.3rem); line-height:1.1; font-weight:650; }
 .ric h2{ font-size:1.25rem; font-weight:650; line-height:1.25; }
@@ -300,13 +361,21 @@ body { background: #F5F4F0; }
 .ric .bad{ color:var(--bad); }
 .ric .sure{ display:inline-flex; align-items:center; flex-wrap:wrap; gap:2px; }
 .ric .stale{ background:var(--warn-soft); border-color:var(--warn); color:#5c3700; padding:12px 16px; }
-.ric .uploading{ display:grid; gap:6px; }
-.ric .uploading .bar span{ background:var(--accent); }
+.ric .queue{ list-style:none; margin:0; padding:0; display:grid; gap:10px; }
+.ric .qi{ display:grid; gap:6px; border:1px solid var(--line); border-radius:12px; padding:12px 14px; min-width:0; }
+.ric .qi .bar span{ background:var(--accent); }
+.ric .qh{ display:flex; justify-content:space-between; align-items:center; gap:10px; min-width:0; }
+.ric .qn{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
+.ric .qa{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+.ric .inapp{ background:var(--warn-soft); border-color:var(--warn); color:#5c3700; display:grid; gap:10px; }
+.ric .upbar{ position:fixed; left:0; right:0; bottom:0; z-index:5; background:var(--ink); color:#fff; padding:12px 16px max(12px, env(safe-area-inset-bottom,0px)); display:grid; gap:2px; text-align:center; }
+.ric .upbar .small{ opacity:.8; }
 .ric .btn{ font:inherit; font-weight:600; font-size:1rem; background:var(--ink); color:#fff; border:1px solid var(--ink); border-radius:12px; padding:13px 20px; cursor:pointer; min-height:50px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
 .ric .btn.ghost{ background:transparent; color:var(--ink); border-color:var(--line); }
 .ric .small-btn{ min-height:42px; font-size:.92rem; justify-self:start; }
 .ric .upload{ position:relative; width:100%; }
 .ric .upload input{ position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
-.ric .toast{ position:fixed; left:16px; right:16px; bottom:max(16px, env(safe-area-inset-bottom,0px)); background:var(--ink); color:#fff; border-radius:12px; padding:12px 16px; max-width:688px; margin:0 auto; }
+.ric .toast{ position:fixed; z-index:6; left:16px; right:16px; bottom:max(16px, env(safe-area-inset-bottom,0px)); background:var(--ink); color:#fff; border-radius:12px; padding:12px 16px; max-width:688px; margin:0 auto; }
+.ric .toast.up{ bottom:calc(84px + env(safe-area-inset-bottom,0px)); }
 .ric button:focus-visible, .ric a:focus-visible, .ric .upload:focus-within{ outline:2px solid var(--accent); outline-offset:2px; }
 `;
