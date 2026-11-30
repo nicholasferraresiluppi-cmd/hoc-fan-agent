@@ -3,7 +3,7 @@
 // Radar salary (16/11/2026) — il Radar creator verticale sulle salary. Richiesta di Nicholas:
 // «qualcosa di simile al radar ma per i profili social delle salary che abbiamo noi, più cercare
 // e aggiungere gli altri profili che troviamo».
-// Tre viste: Le nostre (rete di account per modella, dal magazzino ogni giorno), Le altre (salary
+// Quattro viste: Trend (dal 30/11: i reel di tutte, per punteggio — ReelsView), Le nostre (rete di account per modella, dal magazzino ogni giorno), Le altre (salary
 // di altre agenzie aggiunte a mano, lette da Instagram ogni settimana), Cerca (ricerche Apify).
 // Una scheda per MODELLA, gli account dentro. Logica in src/lib/salary-radar(-core).js.
 
@@ -15,10 +15,11 @@ import { PageHead, Notice, Tabs, EmptyState, Disclosure } from "@/components/ds"
 import { BigNum, fmtN, fmtFull, fmtDate, btn, btnPrimary } from "@/components/scouting/radar-ui";
 import { ModelCard, ModelSheet, AddDialog } from "@/components/salary-radar/parts";
 import SearchView from "@/components/salary-radar/SearchView";
+import ReelsView from "@/components/salary-radar/ReelsView";
 
 const errText = (s) => (s === 401 || s === 403 ? "Sessione scaduta o permessi insufficienti." : s >= 500 ? "Errore del server, riprova." : "Errore.");
 const fetcher = (url) => fetch(url).then((r) => (r.ok ? r.json() : r.json().catch(() => ({})).then((d) => Promise.reject(new Error(d.error || errText(r.status))))));
-const VIEWS = ["nostre", "altre", "cerca"];
+const VIEWS = ["nostre", "altre", "trend", "cerca"];
 
 const CSS = `
 .sr-grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(380px,1fr));gap:16px}
@@ -133,13 +134,13 @@ export default function SalaryRadarPage() {
       <PageHead
         crumbs={[{ label: "Admin", href: "/admin" }, { label: "Marketing" }]}
         title="Radar salary"
-        line2={sel || !data ? null : view === "nostre" ? `${ours.length} salary nostre, una scheda per modella.` : view === "altre" ? `${altre.length} modelle di altre agenzie, ${nAltre} account.` : "Trova le reti delle altre."}
-        subtitle={sel ? null : "I profili Instagram delle salary: le nostre ogni giorno dal magazzino, quelle delle altre agenzie che troviamo ogni settimana."}
+        line2={sel || !data ? null : view === "nostre" ? `${ours.length} salary nostre, una scheda per modella.` : view === "altre" ? `${altre.length} modelle di altre agenzie, ${nAltre} account.` : view === "trend" ? "I reel che stanno andando." : "Trova le reti delle altre."}
+        subtitle={sel ? null : view === "trend" ? "Tutti i reel degli account seguiti, i nostri e delle altre agenzie: cosa funziona adesso, dal più forte." : "I profili Instagram delle salary: le nostre ogni giorno dal magazzino, quelle delle altre agenzie che troviamo ogni settimana."}
         actions={<button type="button" style={btnPrimary} onClick={() => setAdd({})}>Aggiungi profili</button>}
       />
 
       {!sel && (
-        <Tabs items={[["nostre", "Le nostre", ours.length || ""], ["altre", "Le altre", altre.length || ""], ["cerca", "Cerca"]]} value={view} onChange={(v) => go(v)} style={{ marginBottom: 28 }} />
+        <Tabs items={[["nostre", "Le nostre", ours.length || ""], ["altre", "Le altre", altre.length || ""], ["trend", "Trend"], ["cerca", "Cerca"]]} value={view} onChange={(v) => go(v)} style={{ marginBottom: 28 }} />
       )}
 
       {msg && <div className="hoc-dock" style={{ position: "fixed", left: "50%", bottom: "calc(24px + env(safe-area-inset-bottom))", transform: "translateX(-50%)", zIndex: 900, maxWidth: "calc(100% - 32px)" }}><Notice>{msg} <button onClick={() => setMsg(null)} style={{ ...btn, minHeight: 0, padding: "2px 10px", marginLeft: 8 }}>Ok</button></Notice></div>}
@@ -149,6 +150,8 @@ export default function SalaryRadarPage() {
 
       {data && (sel ? (
         <ModelSheet key={sel.id} m={sel} models={all} act={act} busy={busy} onBack={() => (window.history.length > 1 ? window.history.back() : go(view))} onAdd={(m) => setAdd({ modelId: m.id, modelName: m.name })} />
+      ) : view === "trend" ? (
+        <ReelsView me={me} />
       ) : view === "cerca" ? (
         <SearchView me={me} spend={data.spend} onAdd={(handles) => setAdd({ handles })} />
       ) : view === "altre" ? (
