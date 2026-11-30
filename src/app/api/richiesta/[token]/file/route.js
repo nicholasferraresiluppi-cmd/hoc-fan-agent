@@ -2,10 +2,11 @@
  * /api/richiesta/[token]/file — le riprese della modella (pubblica, 26/11/2026).
  * POST { pathname }   «caricato»: controlla il file vero (peso, primi byte) e lo registra.
  *                     Se con questo file ha caricato tutte le riprese, avviso WhatsApp.
+ * POST { pathname, discard: true }   caricamento annullato: se il file era già arrivato si toglie
  * DELETE ?p=pathname  toglie un suo file finché nessuno l'ha guardato.
  */
 import { after } from "next/server";
-import { confirmUpload, removeTake, getRecord } from "@/lib/richieste";
+import { confirmUpload, discardUpload, removeTake, getRecord } from "@/lib/richieste";
 import { notifyWhatsApp } from "@/lib/whatsapp-notify";
 import { internalOrigin } from "@/lib/cron-chain";
 import { checkRateLimit, tooMany } from "@/lib/rate-limit";
@@ -28,6 +29,10 @@ export async function POST(request, props) {
   if (stop) return stop;
   let body;
   try { body = await request.json(); } catch { return Response.json({ ok: false, error: "Richiesta non valida." }, { status: 400 }); }
+  if (body?.discard === true) {
+    const d = await discardUpload(token, body?.pathname, "modella");
+    return Response.json(d, { status: d.ok ? 200 : d.status });
+  }
   const r = await confirmUpload(token, body?.pathname, "modella");
   if (r.ok && r.justDelivered) {
     after(async () => {

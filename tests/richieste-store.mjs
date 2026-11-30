@@ -187,5 +187,13 @@ await t("due conferme insieme dello stesso file: un file solo, un avviso solo", 
   assert.ok(out.every((r) => r.ok)); assert.equal(out.filter((r) => r.justDelivered).length, 1);
   assert.equal((await stato(token)).takes.length, 1);
 }, 20);
+await t("caricamento annullato: ciò che era arrivato si toglie; un file registrato o di un'altra richiesta no", async () => {
+  const { token, ids } = await nuova(["A"]); const p = await slot(token, ids[0]);
+  assert.equal((await R.discardUpload((await nuova()).token, p, "modella")).ok, false); assert.ok(blobs.has(p));
+  assert.ok((await R.discardUpload(token, p, "modella")).ok); assert.equal(blobs.has(p), false);
+  assert.equal((await R.confirmUpload(token, p, "modella")).ok, false, "dopo non si registra più");
+  const { p: p2 } = await carica(token, ids[0]);
+  assert.equal((await R.discardUpload(token, p2, "modella")).ok, false); assert.ok(blobs.has(p2));
+});
 console.log(`richieste-store: ${n} test ok`);
 process.exit(0);

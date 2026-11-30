@@ -15,5 +15,5 @@ export async function POST(request, props) {
   if (!validToken(token)) return Response.json({ error: "Richiesta non valida." }, { status: 400 });
   const body = await request.json().catch(() => ({}));
   const r = await confirmUpload(token, body?.pathname, "app");
-  return Response.json(r.ok ? r : { error: r.error }, { status: r.ok ? 200 : r.status });
+  return Response.json(r.ok ? r : { error: r.error, code: r.code }, { status: r.ok ? 200 : r.status });
 }

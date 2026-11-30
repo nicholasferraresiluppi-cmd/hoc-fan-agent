@@ -447,7 +447,7 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
     if (!/does not exist|not found/i.test(String(e?.message || ""))) return { ok: false, status: 502, error: "Non riesco a leggere il file appena caricato. Riprova tra poco." };
     meta = null;
   }
-  if (!meta?.size) return { ok: false, status: 404, error: "Il file non è arrivato: riprova." };
+  if (!meta?.size) return { ok: false, status: 404, code: "missing", error: "Il file non è arrivato: riprova." };
   if (meta.size > MAX_BYTES[slot.kind]) { await Promise.all([removeBlobs(pathname), kv.del(K.slot(pathname))]); return { ok: false, status: 413, error: "File troppo grande." }; }
   let bytes = null;
   try { bytes = await firstBytes(pathname); } catch { bytes = null; }
@@ -490,6 +490,17 @@ export async function confirmUpload(token, pathname, side, now = Date.now()) {
   }
   if (old && old !== pathname) await removeBlobs(old);
   return { ok: true, file: { pathname, ...file } };
+}
+
+/** Caricamento annullato: se il file era già arrivato si toglie. Un file registrato non si tocca. */
+export async function discardUpload(token, pathname, side) {
+  if (!isUploadPathname(pathname)) return { ok: false, status: 400, error: "Richiesta non valida." };
+  const slot = await kv.get(K.slot(pathname));
+  if (!slot || slot.token !== token || slot.side !== side) return { ok: false, status: 404, error: "Caricamento non trovato." };
+  if (slot.kind !== "take" || (await kv.hget(K.files(token), pathname))) return { ok: false, status: 409, error: "Questo file è già registrato." };
+  await kv.del(K.slot(pathname));
+  await removeBlobs(pathname);
+  return { ok: true };
 }
 
 /** Girato approvato di una creator non ancora passato al montaggio (per la scrivania di Editing). */
