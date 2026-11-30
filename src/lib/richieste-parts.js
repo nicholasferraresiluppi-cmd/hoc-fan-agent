@@ -36,9 +36,12 @@ export async function persist(fn, { signal, wake = () => () => {}, check, stallM
         const stop = () => { ctrl.abort(); rej(aborted()); };
         const again = (why) => { ctrl.abort(); rej(Object.assign(new Error(why), { stalled: true })); };
         signal?.addEventListener("abort", stop);
-        const timer = setInterval(() => { if (now() - at > stallMs) again("fermo"); }, Math.max(5, Math.min(1000, stallMs / 4)));
+        // il browser conta i byte che PRENDE, non quelli partiti: con il corpo preso tutto può servire ancora
+        // qualche minuto di rete lenta prima della risposta, e interrompere lì vuol dire rimandare da capo
+        const limit = () => (sentAll ? stallMs * 4 : stallMs);
+        const timer = setInterval(() => { if (now() - at > limit()) again("fermo"); }, Math.max(5, Math.min(1000, stallMs / 4)));
         // la rete è tornata: chi tace da un po' riparte ora, senza aspettare i tempi della libreria
-        const unwake = wake((quiet = 3000) => { if (now() - at > Math.min(quiet, stallMs / 4)) again("sveglia"); });
+        const unwake = wake((quiet = 3000) => { if (now() - at > Math.min(sentAll ? quiet * 4 : quiet, limit() / 4)) again("sveglia"); });
         off = [() => signal?.removeEventListener("abort", stop), () => clearInterval(timer), unwake];
         Promise.resolve().then(() => fn(ctrl.signal, touch)).then(res, rej);
       });

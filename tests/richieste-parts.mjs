@@ -73,5 +73,14 @@ await t("dopo una resa «riprova» manda solo i pezzi che mancano", async () => 
 await t("il server inghiotte il file e poi tace: quattro volte e basta, anche se sembra la rete", async () => {
   let k = 0; await assert.rejects(uploadParts({ ...base, stallMs: 12, file: file(10), wake: (f) => { const i = setInterval(f, 2); return () => clearInterval(i); }, send: (c, i, b, h) => { k++; h.onBytes(b.size); return never(); } }), (e) => e.again === true); assert.equal(k, 4);
 });
+await t("corpo preso tutto e rete lenta: si aspetta la risposta, non si rimanda", async () => {
+  let k = 0; const R = rete();
+  await uploadParts({ ...base, stallMs: 60, wake: R.wake, file: file(10), send: async (c, i, b, h) => { k++; h.onBytes(b.size); await sleep(40); R.torna(); await sleep(80); return { partNumber: 1 }; } });
+  assert.equal(k, 1);
+});
+await t("a metà corpo invece il silenzio interrompe ancora dopo stallMs", async () => {
+  let k = 0; await uploadParts({ ...base, stallMs: 60, file: file(10), send: async (c, i, b, h) => { k++; h.onBytes(5); if (k === 1) return never(); return { partNumber: 1 }; } });
+  assert.equal(k, 2);
+});
 console.log(`richieste-parts: ${n} test ok`);
 process.exit(0);
