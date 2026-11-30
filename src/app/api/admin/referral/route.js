@@ -9,7 +9,7 @@ import { internalOrigin } from "@/lib/cron-chain";
 import {
   loadState, crmContext, listAudit,
   saveReferrer, deleteReferrer, saveRecruit, deleteRecruit, saveStory, deleteStory,
-  markPaid, unmarkPaid, inviteReferrer, setFx, linkRecruitsToCrm,
+  markPaid, unmarkPaid, inviteReferrer, setFx, linkRecruitsToCrm, linkRecruitsToInfloww,
   verifyStoryItem, attachShot, checkInstagram,
 } from "@/lib/referral";
 
@@ -29,7 +29,7 @@ export async function GET() {
   try {
     const state = await loadState();
     const [crm, auditLog] = await Promise.all([crmContext(state.recruits), listAudit(40)]);
-    return Response.json({ ...state, crmPeople: crm.people, crmMatches: crm.matches, audit: auditLog });
+    return Response.json({ ...state, crmPeople: crm.people, crmMatches: crm.matches, operatorMatches: crm.operatorMatches, audit: auditLog });
   } catch (e) {
     return Response.json({ error: String(e?.message || e) }, { status: 500 });
   }
@@ -59,6 +59,12 @@ export async function POST(request) {
   try {
     if (body.action === "invite") {
       return Response.json(await inviteReferrer(body.id, actor, internalOrigin(request), { force: body.force === true, linkOnly: body.linkOnly === true }));
+    }
+    // scrive il collegamento della scheda CRM: serve anche il permesso delle schede (come dalla scheda)
+    if (body.action === "linkInfloww") {
+      const pz = await authorize(CAPABILITIES.PEOPLE_MANAGE);
+      if (!pz.ok) return Response.json({ error: pz.message }, { status: pz.status });
+      return Response.json({ ok: true, result: await linkRecruitsToInfloww(body.items || [], actor) });
     }
     const fn = ACTIONS[body.action];
     if (!fn) return Response.json({ error: "Azione sconosciuta" }, { status: 400 });

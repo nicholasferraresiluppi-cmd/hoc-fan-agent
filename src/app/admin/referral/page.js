@@ -12,7 +12,7 @@ import VetroScope, { useVetro, VetroSwitch, VetroNum } from "@/components/VetroS
 import { Donut, KpiCard } from "@/components/VetroCharts";
 import { Wallet, Hourglass, CircleCheck, Users, UserPlus, Repeat, Coins, Gift } from "lucide-react";
 import { MilestoneRow, Steps, RulesList, StatusPill, PayslipCard, fmtEur, fmtUsd, fmtDay, monthLabel, box, pageWrap, NUM, shrinkImage, shotUrl, ShotButton } from "@/components/referral-ui";
-import { payslipsCsv } from "@/lib/referral-core";
+import { payslipsCsv, linkTodo } from "@/lib/referral-core";
 import { confirmDialog } from "@/components/AppDialogs";
 
 /**
@@ -196,6 +196,14 @@ function RecruitModal({ initial, data, onClose, onDone }) {
   const [crmText, setCrmText] = useState(() => people.find((p) => p.id === initial?.hrPersonId)?.label || "");
   const person = people.find((p) => p.id === f.hrPersonId) || null;
   const match = !f.hrPersonId && initial?.id ? data.crmMatches?.[initial.id] : null;
+  // il nome Infloww proposto per la scheda già SALVATA su questa persona (non per una appena scelta e non salvata)
+  const savedCard = initial?.id ? data.recruits.find((r) => r.id === initial.id)?.hrPersonId : null;
+  const opMatch = person && !person.operator && savedCard === person.id ? data.operatorMatches?.[person.id] || null : null;
+  const linkInfloww = () => run(async () => {
+    const j = await post({ action: "linkInfloww", items: [{ recruitId: initial.id, inflowwName: opMatch.name }] });
+    if (j.result?.skipped?.length) throw new Error(j.result.skipped.map((x) => x.error).join(" · "));
+    onDone(false);
+  });
   const pickCrm = (text) => {
     setCrmText(text);
     const p = people.find((x) => x.label === text);
@@ -267,7 +275,16 @@ function RecruitModal({ initial, data, onClose, onDone }) {
       <div className="vt-glass" style={{ ...box, padding: "10px 12px", marginTop: 14, fontSize: 13, color: CP.textSecondary, lineHeight: 1.5 }}>
         {person ? (person.operator
           ? <>Su Infloww è <b style={{ color: CP.textPrimary, fontWeight: 500 }}>{person.operator}</b>: turni da CreatorsPro e venduto da Infloww arrivano da soli. <Link href={`/admin/hr/${person.id}`} style={{ color: CP.accentSoftText }}>Apri la scheda</Link></>
-          : <>La scheda di {person.name} non è ancora collegata a Infloww: turni e venduto non si leggono. <Link href={`/admin/hr/${person.id}`} style={{ color: CP.accentSoftText }}>Collegala dalla scheda</Link> (riquadro «Su Infloww e CreatorsPro»).</>)
+          : opMatch
+            ? <>
+                <div style={{ color: CP.textPrimary }}>La scheda di {person.name} non è ancora collegata a Infloww: turni e venduto non si leggono.</div>
+                <div style={{ marginTop: 4 }}>Su Infloww c&apos;è <b style={{ color: CP.textPrimary, fontWeight: 500 }}>{opMatch.name}</b>: è questa persona?{opMatch.kind === "simile" ? " Il nome è simile ma non identico: controlla prima." : ""}</div>
+                <div style={{ display: "flex", gap: 12, alignItems: "center", flexWrap: "wrap", marginTop: 8 }}>
+                  <button type="button" style={btnPrimary} disabled={busy} onClick={linkInfloww}>{busy ? "Collego…" : "Sì, collega"}</button>
+                  <Link href={`/admin/hr/${person.id}`} style={{ color: CP.accentSoftText }}>No, scegli un altro nome dalla scheda</Link>
+                </div>
+              </>
+            : <>La scheda di {person.name} non è ancora collegata a Infloww: turni e venduto non si leggono. Non trovo il suo nome su Infloww: se l&apos;account è appena nato comparirà qui, altrimenti <Link href={`/admin/hr/${person.id}`} style={{ color: CP.accentSoftText }}>sceglilo dalla scheda</Link> (riquadro «Su Infloww e CreatorsPro»).</>)
           : match ? <>Nel CRM c&apos;è la scheda di <b style={{ color: CP.textPrimary, fontWeight: 500 }}>{match.name}</b>: è questa persona? <button type="button" style={{ ...btnQuiet, padding: 0, color: CP.accentSoftText }} onClick={() => pickCrm(people.find((p) => p.id === match.id)?.label || "")}>Sì, collega</button></>
           : f.interviewPassed === "false" ? <>Non presa al colloquio: la scheda nel CRM non serve.</>
           : f.trainingPassed === "true" ? <span style={{ color: CP.attn }}>Formazione superata: manda il modulo del CRM e collega la scheda appena c&apos;è. Senza, turni e venduto non si leggono.</span>
@@ -298,10 +315,9 @@ function RecruitModal({ initial, data, onClose, onDone }) {
 // La scheda nasce dopo la formazione, quando l'Area Partner manda il modulo: se nel
 // CRM c'è UNA scheda con il nome di una persona portata non ancora collegata, si
 // collega da qui con un clic (ognuna ricontrollata dal server).
-function CrmArrivedNotice({ data, onDone }) {
+function CrmArrivedNotice({ rows, data, onDone }) {
   const [busy, setBusy] = useState(false);
   const [err, setErr] = useState(null);
-  const rows = data.recruits.filter((r) => !r.hrPersonId && data.crmMatches?.[r.id] && !(r.steps.closedWhy && !r.metrics?.started));
   if (!rows.length) return null;
   const link = async () => {
     setBusy(true); setErr(null);
@@ -317,6 +333,39 @@ function CrmArrivedNotice({ data, onDone }) {
       {rows.length === 1 ? "1 persona portata ha" : `${rows.length} persone portate hanno`} la scheda nel CRM: {names}. Collegala per leggere turni, venduto e uscita.{" "}
       <button type="button" style={{ ...btnQuiet, padding: 0, color: CP.accentSoftText, fontSize: "inherit" }} disabled={busy} onClick={link}>{busy ? "Collego…" : "Collega →"}</button>
       {err && <span style={{ color: CP.accentRed }}> {err}</span>}
+    </Notice>
+  );
+}
+
+// ── La scheda c'è ma non è su Infloww (30/11/2026) ────────────────────────────
+// Caso Davide Di Matteo: ha lavorato 11 giorni e nessuno lo sapeva, perché mancava questo
+// collegamento. I nomi identici si collegano da qui; quelli simili si aprono e si guardano.
+function InflowwMissingNotice({ rows, data, onOpen, onDone }) {
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  if (!rows.length) return null;
+  const m = (r) => data.operatorMatches[r.hrPersonId];
+  const exact = rows.filter((r) => m(r).kind === "esatto");
+  const similar = rows.filter((r) => m(r).kind !== "esatto");
+  const link = async () => {
+    setBusy(true); setErr(null);
+    try {
+      const j = await post({ action: "linkInfloww", items: exact.map((r) => ({ recruitId: r.id, inflowwName: m(r).name })) });
+      if (j.result?.skipped?.length) setErr(j.result.skipped.map((x) => x.error).join(" · "));
+      onDone();
+    } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const linkBtn = { ...btnQuiet, padding: 0, color: CP.accentSoftText, fontSize: "inherit" };
+  return (
+    <Notice>
+      {exact.length > 0 && <div>
+        {exact.length === 1 ? "1 persona portata non è collegata" : `${exact.length} persone portate non sono collegate`} a Infloww: {exact.slice(0, 3).map((r) => r.name).join(", ")}{exact.length > 3 ? ` e altre ${exact.length - 3}` : ""}. Su Infloww il nome è identico: senza collegamento turni e premi non si vedono.{" "}
+        <button type="button" style={linkBtn} disabled={busy} onClick={link}>{busy ? "Collego…" : "Collega →"}</button>
+      </div>}
+      {similar.length > 0 && <div style={{ marginTop: exact.length ? 6 : 0 }}>
+        Da controllare, su Infloww il nome è simile: {similar.map((r, i) => <span key={r.id}>{i ? ", " : ""}<button type="button" style={linkBtn} onClick={() => onOpen(r)}>{r.name}</button> ({m(r).name})</span>)}.
+      </div>}
+      {err && <div style={{ color: CP.accentRed }}>{err}</div>}
     </Notice>
   );
 }
@@ -701,6 +750,8 @@ export default function ReferralAdminPage() {
   const refName = useMemo(() => Object.fromEntries((data?.referrers || []).map((r) => [r.id, r.name])), [data]);
   const done = (close) => { mutate(); if (close) setModal(null); };
   const ok = data && !data.error;
+  // da collegare: la stessa lista del numerino nel menu
+  const todo = useMemo(() => (ok ? linkTodo(data) : { cards: [], operators: [] }), [ok, data]);
 
   const totals = useMemo(() => {
     if (!ok) return null;
@@ -754,7 +805,8 @@ export default function ReferralAdminPage() {
           </HeroMetric>
           )}
 
-          <CrmArrivedNotice data={data} onDone={() => mutate()} />
+          <CrmArrivedNotice rows={todo.cards} data={data} onDone={() => mutate()} />
+          <InflowwMissingNotice rows={todo.operators} data={data} onDone={() => mutate()} onOpen={(r) => setModal({ kind: "recruit", initial: r })} />
 
           <Tabs value={tab} onChange={setTab}
             items={TABS.map(([k, l]) => [k, l, k === "topay" ? data.toPay.length : k === "fx" ? (data.fxMonths.filter((m) => data.fx[m] == null).length ? `${data.fxMonths.filter((m) => data.fx[m] == null).length} da inserire` : null) : null])} />
@@ -829,7 +881,7 @@ export default function ReferralAdminPage() {
                 } },
                 { key: "infloww", label: "Collegamento", muted: true, sort: (r) => r.inflowwName || (r.hrPersonId ? "~" : "~~"), render: (r) => r.inflowwName
                   ? r.inflowwName
-                  : r.hrPersonId ? <span style={{ color: CP.attn }}>scheda senza Infloww</span>
+                  : r.hrPersonId ? <span style={{ color: CP.attn }}>{data.operatorMatches?.[r.hrPersonId] ? "Infloww da collegare" : "scheda senza Infloww"}</span>
                   : data.crmMatches?.[r.id] ? <span style={{ color: CP.attn }}>scheda da collegare</span>
                   : r.steps.closedWhy && !r.metrics?.started ? "—"
                   : r.trainingPassed === true ? <span style={{ color: CP.attn }}>manca la scheda CRM</span>

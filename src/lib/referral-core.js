@@ -662,6 +662,10 @@ export function shiftDatesFromWages(wages = [], mapping = {}, nowMs = Date.now()
     for (const sh of w.shifts || []) {
       const ts = Date.parse(sh?.started_at);
       if (!Number.isFinite(ts) || ts > nowMs) continue;
+      // programmato ma senza ore lavorate = non fatto (30/11/2026, caso Davide Di Matteo: 9 turni contati,
+      // 6 lavorati). È la definizione di CreatorsPro: turni con ore > 0 = total_worked_shifts su 692 membri
+      // su 692 a ottobre. Ore assenti (null) = dato mancante, il turno resta.
+      if (sh.worked_hours === 0) continue;
       (out[name] ||= []).push(day(ts));
     }
   }
@@ -868,7 +872,23 @@ export function payslipsCsv(slips = []) {
 }
 
 /** Cose che l'HR deve fare adesso: premi sbloccati da pagare + mesi senza cambio. */
-export function hrInbox({ toPay = [], fxMonths = [], fx = {} } = {}) {
+export function hrInbox({ toPay = [], fxMonths = [], fx = {}, toLink = 0 } = {}) {
   const fxMissing = fxMonths.filter((m) => fx[m] == null).length;
-  return { toPay: toPay.length, fxMissing, count: toPay.length + fxMissing };
+  return { toPay: toPay.length, fxMissing, toLink, count: toPay.length + fxMissing + toLink };
+}
+
+/**
+ * Le persone portate che si possono collegare ADESSO (30/11/2026): la stessa lista per
+ * gli avvisi in cima alla pagina e per il numerino del menu.
+ *  - cards: senza scheda CRM, ma nel CRM c'è la sua (crmMatches);
+ *  - operators: con la scheda, ma la scheda non è collegata a Infloww e il nome c'è (operatorMatches,
+ *    per personId). Se su Infloww il nome non c'è ancora non c'è niente da fare: non si conta.
+ * Fuori chi ha il percorso chiuso e non ha mai lavorato.
+ */
+export function linkTodo({ recruits = [], crmMatches = {}, operatorMatches = {} } = {}) {
+  const open = recruits.filter((r) => !(r.steps?.closedWhy && !r.metrics?.started));
+  return {
+    cards: open.filter((r) => !r.hrPersonId && crmMatches[r.id]),
+    operators: open.filter((r) => r.hrPersonId && !r.inflowwName && operatorMatches[r.hrPersonId]),
+  };
 }

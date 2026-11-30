@@ -22,7 +22,7 @@ import { randomBytes } from "node:crypto";
 import {
   REFERRAL_RULES, inCampaign, contactDay, validateReferrer, validateRecruit, validateStory, findDuplicateRecruit, otherCrmEmails, storyItems, countedDates, storyViews, reachPct, normIgHandle,
   recruitMilestones, storyMilestone, storyStage, recruitSteps, summarize, referrerView, withCrm, withFirstShift, firstShiftSearchFrom,
-  salesFor, monthsSince, normEmail, normName, shiftDatesFromWages, parseFx, addMonths, recruitMetrics, buildDashboard, buildPayslips, hrInbox,
+  salesFor, monthsSince, normEmail, normName, shiftDatesFromWages, parseFx, addMonths, recruitMetrics, buildDashboard, buildPayslips, hrInbox, linkTodo,
 } from "@/lib/referral-core";
 import { getMonthSales } from "@/lib/infloww-month-sales";
 import { getOperatorLinks } from "@/lib/person-operator";
@@ -96,16 +96,17 @@ async function salesForRecruits(recruits, { now = Date.now() } = {}) {
 // mappa piccola {nome: [date dei turni]} e la si ricostruisce solo se vecchia
 // (12 ore per il mese in corso e quello prima, che la sync notturna aggiorna;
 // 30 giorni per i mesi più vecchi, che non cambiano più).
+const SHIFTS_V = 2; // 30/11/2026: solo turni con ore lavorate — le mappe di prima si ricostruiscono
 async function getMonthShiftDates(month, { now = Date.now() } = {}) {
   const c = parse(await kv.get(K.shifts(month)).catch(() => null));
   const cur = todayRome(now).slice(0, 7);
   const fresh = month >= addMonths(cur, -1) ? 12 * 3600e3 : 30 * 24 * 3600e3;
-  if (c && now - c.builtAt < fresh) return c.map || {};
+  if (c && c.v === SHIFTS_V && now - c.builtAt < fresh) return c.map || {};
   const { getWages } = await import("@/lib/cp-wages-store");
   const [wages, mapping] = await Promise.all([getWages(month).catch(() => null), kv.get("cp:member_mapping").catch(() => null)]);
-  if (!wages) return c?.map || null;
+  if (!wages) return c?.v === SHIFTS_V ? c.map || null : null;
   const map = shiftDatesFromWages(wages, mapping || {}, now);
-  await kv.set(K.shifts(month), JSON.stringify({ builtAt: now, map }), { ex: 400 * 24 * 3600 }).catch(() => {});
+  await kv.set(K.shifts(month), JSON.stringify({ v: SHIFTS_V, builtAt: now, map }), { ex: 400 * 24 * 3600 }).catch(() => {});
   return map;
 }
 
@@ -207,7 +208,8 @@ export async function loadState({ now = Date.now() } = {}) {
 }
 
 /**
- * Badge dell'HR: premi sbloccati da pagare + mesi senza cambio. In cache 10 minuti
+ * Badge dell'HR: premi sbloccati da pagare + mesi senza cambio + persone portate da collegare
+ * (scheda CRM o Infloww, 30/11/2026). In cache 10 minuti
  * (lo legge il menu a ogni pagina) e svuotato a ogni modifica (audit). Un premio che si
  * sblocca da solo (turni o venduto nuovi) compare entro 10 minuti.
  */
@@ -215,9 +217,28 @@ export async function getInbox({ now = Date.now() } = {}) {
   const c = parse(await kv.get(K.inbox).catch(() => null));
   if (c && now - c.at < 10 * 60 * 1000) return c;
   const s = await loadState({ now });
-  const out = { ...hrInbox(s), at: now };
+  const crm = await crmContext(s.recruits);
+  const todo = linkTodo({ recruits: s.recruits, crmMatches: crm.matches, operatorMatches: crm.operatorMatches });
+  const out = { ...hrInbox({ ...s, toLink: todo.cards.length + todo.operators.length }), at: now };
   await kv.set(K.inbox, JSON.stringify(out), { ex: 3600 }).catch(() => {});
   return out;
+}
+
+/**
+ * Il nome Infloww proposto per le schede delle persone portate non ancora collegate (30/11/2026): le
+ * stesse regole della scheda CRM (nome unico e libero, person-operator-core). Due schede CRM con lo
+ * stesso nome non si propongono: i premi andrebbero sulla persona sbagliata. Gli elenchi di Infloww si
+ * leggono solo se c'è qualcuno da collegare.
+ */
+async function operatorMatchesFor(recruits, people, opLinks) {
+  const mine = new Set(recruits.filter((r) => r.hrPersonId && !opLinks[r.hrPersonId]).map((r) => r.hrPersonId));
+  if (!mine.size) return {};
+  const [{ getOperatorCandidates }, { bulkSuggestions, opKey }] = await Promise.all([import("@/lib/person-operator"), import("@/lib/person-operator-core")]);
+  const same = {};
+  for (const p of people) same[opKey(p.name)] = (same[opKey(p.name)] || 0) + 1;
+  const cards = people.filter((p) => mine.has(p.id) && same[opKey(p.name)] === 1);
+  const rows = bulkSuggestions(cards, await getOperatorCandidates(), opLinks);
+  return Object.fromEntries(rows.map((x) => [x.personId, { name: x.suggestion.name, kind: x.kind }]));
 }
 
 /**
@@ -226,7 +247,8 @@ export async function getInbox({ now = Date.now() } = {}) {
  *  qualcuno». Le persone portate le aggiunge solo l'Area Partner, a mano, quando qualcuno le ha portate
  *  davvero: una dichiarazione nel modulo non deve sembrare un premio dovuto. Il campo resta nel CRM.)
  *  - people: le schede tra cui scegliere quella della persona portata (nome, fase, se è collegata a Infloww);
- *  - matches: per le persone portate senza scheda, la scheda con lo stesso nome se è UNA sola.
+ *  - matches: per le persone portate senza scheda, la scheda con lo stesso nome se è UNA sola;
+ *  - operatorMatches: per le schede già agganciate ma senza Infloww, il nome Infloww proposto (personId → {name, kind}).
  */
 export async function crmContext(recruits) {
   try {
@@ -245,9 +267,9 @@ export async function crmContext(recruits) {
       const same = hit ? free.filter((p) => p.name === hit) : [];
       if (same.length === 1) matches[r.id] = { id: same[0].id, name: same[0].name, phase: same[0].phase };
     }
-    return { people, matches };
+    return { people, matches, operatorMatches: await operatorMatchesFor(recruits, people, opLinks).catch(() => ({})) };
   } catch {
-    return { people: [], matches: {} };
+    return { people: [], matches: {}, operatorMatches: {} };
   }
 }
 
@@ -330,6 +352,32 @@ export async function linkRecruitsToCrm(items = [], actor) {
     r.hrPersonId = pid;
     out.linked.push({ recruitId: r.id, hrPersonId: pid });
     await audit(actor, "recruit.crm_link", { id: r.id, name: r.name });
+  }
+  return out;
+}
+
+/**
+ * Collega a Infloww le schede CRM di persone portate (30/11/2026), con le stesse scritture della scheda
+ * (setOperatorLink: storico, un nome per una scheda). Si accetta solo il nome che lo strumento propone in
+ * questo momento: per un altro nome si passa dalla scheda. items: [{ recruitId, inflowwName }].
+ */
+export async function linkRecruitsToInfloww(items = [], actor) {
+  const [{ getPerson }, { setOperatorLink }] = await Promise.all([import("@/lib/hr-people"), import("@/lib/person-operator")]);
+  const recruits = await readHash(K.recruits);
+  const { operatorMatches } = await crmContext(recruits);
+  const out = { linked: [], skipped: [] };
+  for (const it of (Array.isArray(items) ? items : []).slice(0, 100)) {
+    const r = recruits.find((x) => x.id === it?.recruitId);
+    const name = String(it?.inflowwName || "");
+    if (!r?.hrPersonId) { out.skipped.push({ recruitId: it?.recruitId || null, error: "La persona portata non ha ancora la scheda del CRM" }); continue; }
+    if (!name || operatorMatches[r.hrPersonId]?.name !== name) { out.skipped.push({ recruitId: r.id, error: `${r.name}: il nome su Infloww è cambiato, ricarica la pagina o collega dalla scheda` }); continue; }
+    try {
+      const person = await getPerson(r.hrPersonId);
+      if (!person || person.archived) throw new Error("scheda non trovata o archiviata");
+      await setOperatorLink(person, name, actor);
+      out.linked.push({ recruitId: r.id, inflowwName: name });
+      await audit(actor, "recruit.infloww_link", { id: r.id, name: r.name });
+    } catch (e) { out.skipped.push({ recruitId: r.id, error: `${r.name}: ${String(e?.message || e)}` }); }
   }
   return out;
 }

@@ -1,7 +1,7 @@
 // Unit test — referral-core («Porta un amico»). Esegui: node tests/referral.mjs
 import assert from "node:assert/strict";
 import {
-  REFERRAL_RULES as R, missionProgress, buildPayslips, payslipsCsv, hrInbox, payslipMonth, recruitMetrics, buildDashboard, parseFx, shiftDatesFromWages, monthsSince, blockSales, addMonths, monthEnd, validateRecruit, validateStory, validateReferrer,
+  REFERRAL_RULES as R, missionProgress, buildPayslips, payslipsCsv, hrInbox, linkTodo, payslipMonth, recruitMetrics, buildDashboard, parseFx, shiftDatesFromWages, monthsSince, blockSales, addMonths, monthEnd, validateRecruit, validateStory, validateReferrer,
   recruitMilestones, storyMilestone, summarize, recruitSteps, referrerView, salesMapFromKpiRows, salesFor,
   findDuplicateRecruit, withCrm, withFirstShift, firstShiftSearchFrom, stopReason, storyStage, otherCrmEmails, storyItems, countedDates, pendingItems, storyViews, reachPct, normIgHandle,
 } from "../src/lib/referral-core.js";
@@ -219,7 +219,8 @@ const turni = (n, from = "2026-11-03") => Array.from({ length: n }, (_, i) => { 
   ok(!slips.some((b) => b.lines.some((l) => l.label.includes("75"))), "le missioni non completate non entrano nella busta");
   const csv = payslipsCsv([nov]);
   ok(csv.split("\n").length === 1 + nov.lines.length && csv.includes(";322,5;") && csv.includes('"pagato"'), "CSV per Excel italiano");
-  eq(hrInbox({ toPay: [1, 2, 3], fxMonths: ["2026-11", "2026-12"], fx: { "2026-11": 0.86 } }), { toPay: 3, fxMissing: 1, count: 4 });
+  eq(hrInbox({ toPay: [1, 2, 3], fxMonths: ["2026-11", "2026-12"], fx: { "2026-11": 0.86 } }), { toPay: 3, fxMissing: 1, toLink: 0, count: 4 });
+  eq(hrInbox({ toPay: [1], toLink: 2 }), { toPay: 1, fxMissing: 0, toLink: 2, count: 3 }, "il numerino conta anche chi è da collegare");
 }
 
 // ── venduto Infloww ─────────────────────────────────────────────────────────
@@ -271,6 +272,7 @@ const turni = (n, from = "2026-11-03") => Array.from({ length: n }, (_, i) => { 
     resolve(specifier, context, next) {
       if (specifier === "@vercel/kv") return { url: "data:text/javascript,export const kv = globalThis.__refFakeKv;", shortCircuit: true };
       if (specifier.startsWith("@/")) { const p = path.join(SRC, specifier.slice(2)); return next(pathToFileURL(p.endsWith(".js") ? p : `${p}.js`).href, context); }
+      if (specifier.startsWith(".") && !/\.(m?js|json)$/.test(specifier)) return next(`${specifier}.js`, context);
       return next(specifier, context);
     },
   });
@@ -300,11 +302,11 @@ const turni = (n, from = "2026-11-03") => Array.from({ length: n }, (_, i) => { 
   store.set("ops_kpi:monthly:2026-12", [{ employee: "luca verdi", sales: 6000 }]);
   // turni CreatorsPro già letti (mappa piccola fresca): 20 a novembre, 15 a dicembre
   const days = (m, k) => Array.from({ length: k }, (_, i) => `${m}-${String(i + 3).padStart(2, "0")}`);
-  store.set("referral:shifts:2026-10", { builtAt: NOW, map: { "luca verdi": ["2026-10-25"] } }); // prima della formazione: non conta
-  store.set("referral:shifts:2026-11", { builtAt: NOW, map: { "luca verdi": days("2026-11", 20) } });
-  store.set("referral:shifts:2026-12", { builtAt: NOW, map: { "luca verdi": days("2026-12", 15) } });
-  store.set("referral:shifts:2027-01", { builtAt: NOW, map: {} });
-  store.set("referral:shifts:2027-02", { builtAt: NOW, map: {} });
+  store.set("referral:shifts:2026-10", { v: 2, builtAt: NOW, map: { "luca verdi": ["2026-10-25"] } }); // prima della formazione: non conta
+  store.set("referral:shifts:2026-11", { v: 2, builtAt: NOW, map: { "luca verdi": days("2026-11", 20) } });
+  store.set("referral:shifts:2026-12", { v: 2, builtAt: NOW, map: { "luca verdi": days("2026-12", 15) } });
+  store.set("referral:shifts:2027-01", { v: 2, builtAt: NOW, map: {} });
+  store.set("referral:shifts:2027-02", { v: 2, builtAt: NOW, map: {} });
 
   let st = await L.loadState({ now: NOW });
   const r = st.recruits[0];
@@ -366,6 +368,37 @@ const turni = (n, from = "2026-11-03") => Array.from({ length: n }, (_, i) => { 
   await L.setFx("2027-01", "0,9", hr);
   ok(!store.has("referral:inbox"), "una modifica svuota la cache del badge");
   ok((await L.referrerDashboard(me, { now: NOW })).payslips.length >= 1, "il referente vede le sue buste");
+
+  // scheda senza Infloww: collegamento da Porta un amico (linkRecruitsToInfloww, 30/11/2026)
+  {
+    kv.smembers ||= async (k) => clone(store.get(k)) || [];
+    kv.mget ||= async (...ks) => ks.map((k) => (store.has(k) ? clone(store.get(k)) : null));
+    const PD = "p_00000000000000d1", PO1 = "p_00000000000000e1", PO2 = "p_00000000000000e2";
+    const card = (id, firstName, surname) => store.set(`hr:person:${id}`, { id, fields: { firstName, surname, collaborationStatus: "In ingresso" }, fieldUpdatedAt: {} });
+    card(PD, "Davide", "Prova"); card(PO1, "Ugo", "Doppio"); card(PO2, "Ugo", "Doppio");
+    const keepIndex = store.get("hr:people:index"); store.set("hr:people:index", [P_LUCA, PD, PO1, PO2]);
+    store.set("infloww:roster:cache", { employees: [{ employeeId: "77", employeeName: "Davide Prova" }, { employeeId: "78", employeeName: "Ugo Doppio" }], fetched_at: NOW });
+    const d = await L.saveRecruit({ input: { name: "Davide Prova", referrerId: giulia.id, hrPersonId: PD }, actor: hr });
+    const u = await L.saveRecruit({ input: { name: "Ugo Doppio", referrerId: giulia.id, hrPersonId: PO1 }, actor: hr });
+    const cx = await L.crmContext([{ ...d }, { ...u }]);
+    eq(cx.operatorMatches, { [PD]: { name: "Davide Prova", kind: "esatto" } }, "proposta; due schede omonime: niente proposta");
+    const ibBefore = await L.getInbox({ now: NOW });
+    eq(ibBefore.toLink, 1, "il numerino conta la persona da collegare");
+    const bad = await L.linkRecruitsToInfloww([{ recruitId: d.id, inflowwName: "Ugo Doppio" }, { recruitId: u.id, inflowwName: "Ugo Doppio" }, { recruitId: "rc_x", inflowwName: "Davide Prova" }], hr);
+    eq([bad.linked.length, bad.skipped.length], [0, 3], "si accetta solo il nome proposto adesso");
+    const good = await L.linkRecruitsToInfloww([{ recruitId: d.id, inflowwName: "Davide Prova" }], hr);
+    eq(good, { linked: [{ recruitId: d.id, inflowwName: "Davide Prova" }], skipped: [] });
+    const l = clone(hash("hr:operator-links")[PD]); const lo = typeof l === "string" ? JSON.parse(l) : l;
+    eq([lo.inflowwName, lo.by], ["Davide Prova", "HR Prova"], "collegamento scritto con l'autore");
+    eq((await L.getInbox({ now: NOW })).toLink, 0, "collegata: il numerino scende subito");
+    await L.deleteRecruit(d.id, hr); await L.deleteRecruit(u.id, hr);
+    if (keepIndex === undefined) store.delete("hr:people:index"); else store.set("hr:people:index", keepIndex);
+    // mappa dei turni di prima (senza versione): si ricostruisce, non si usa
+    store.set("referral:shifts:2026-11", { builtAt: NOW, map: { "luca verdi": days("2026-11", 25) } });
+    const vecchia = (await L.loadState({ now: NOW })).recruits.find((x) => x.id === luca.id);
+    ok(vecchia.milestones.find((x) => x.key.endsWith("shifts_50")).shiftsDone !== 40, "la mappa vecchia non si usa");
+    store.set("referral:shifts:2026-11", { v: 2, builtAt: NOW, map: { "luca verdi": days("2026-11", 20) } });
+  }
 
   // la scheda nasce dopo la formazione: collegamento in un clic dall'avviso (linkCrm)
   {
@@ -543,6 +576,25 @@ ok(R.version === "ref-4");
   eq([normIgHandle("@Giulia.Bianchi"), normIgHandle("https://www.instagram.com/giulia_b/?hl=it"), normIgHandle("instagram.com/x"), normIgHandle("giu lia"), normIgHandle(".giulia"), normIgHandle("")], ["giulia.bianchi", "giulia_b", "x", null, null, null]);
   eq(validateReferrer({ name: "Giulia", instagram: "@Giulia.B" }).value.instagram, "giulia.b");
   ok(validateReferrer({ name: "Giulia", instagram: "https://example.com" }).error, "profilo non valido");
+}
+
+// ── turni senza ore e persone da collegare (30/11/2026) ──
+{
+  const now = Date.parse("2026-11-30T12:00:00Z");
+  const sh = (d, h) => ({ started_at: `2026-11-${d}T16:00:00Z`, ...(h === undefined ? {} : { worked_hours: h }) });
+  eq(shiftDatesFromWages([{ member_id: 1, member_name: "Davide", shifts: [sh("19", 5.01), sh("27", 0), sh("26", 5), sh("28", null), sh("29")] }], {}, now), { davide: ["2026-11-19", "2026-11-26", "2026-11-28", "2026-11-29"] }, "zero ore = non fatto; ore assenti = dato mancante, resta");
+  const steps = {};
+  const recruits = [
+    { id: "a", hrPersonId: "p1", steps },                                              // Infloww proposto
+    { id: "b", hrPersonId: "p2", inflowwName: "B", steps },                            // già collegata
+    { id: "c", hrPersonId: "p3", steps },                                              // su Infloww non c'è ancora
+    { id: "d", steps },                                                                // scheda arrivata
+    { id: "e", steps: { closedWhy: "Non presa al colloquio" } },                       // chiusa, mai lavorato
+    { id: "f", hrPersonId: "p6", steps: { closedWhy: "Uscita" }, metrics: { started: true } }, // uscita ma ha lavorato
+  ];
+  const t = linkTodo({ recruits, crmMatches: { d: {}, e: {} }, operatorMatches: { p1: {}, p2: {}, p6: {} } });
+  eq([t.cards.map((r) => r.id), t.operators.map((r) => r.id)], [["d"], ["a", "f"]]);
+  eq(linkTodo(), { cards: [], operators: [] });
 }
 
 console.log(`referral: ${n} verifiche ok`);
