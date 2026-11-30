@@ -185,7 +185,7 @@ function Ready({ d, q, queue, onRemove }) {
       </header>
 
       {allOk && <div className="card done"><h2>Tutto approvato</h2><p className="muted">Grazie! Le riprese sono tutte a posto.</p></div>}
-      {!allOk && allIn && !redo && <div className="card done"><h2>Hai caricato tutto</h2><p className="muted">Grazie! Le guardiamo e, se serve rifare qualcosa, la trovi segnata qui sotto con la nota.</p></div>}
+      {!allOk && allIn && !redo && !q.items.length && <div className="card done"><h2>Hai caricato tutto</h2><p className="muted">Grazie! Le guardiamo e, se serve rifare qualcosa, la trovi segnata qui sotto con la nota.</p></div>}
 
       {d.note && <section className="card note"><p className="eyebrow">Per questa volta</p><p className="pre">{d.note}</p></section>}
 
