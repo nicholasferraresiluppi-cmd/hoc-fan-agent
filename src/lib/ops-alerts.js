@@ -465,6 +465,7 @@ const CHECKS = [
       const giri = [
         { id: "scouting", name: "Radar creator", state: "scouting:refresh", beat: "cron:heartbeat:scouting-refresh", href: "/admin/scouting" },
         { id: "salary", name: "Radar salary", state: "salradar:refresh", beat: "cron:heartbeat:salary-radar", href: "/admin/salary-radar" },
+        { id: "salary-reels", name: "Trend salary", state: "salradar:reels:run", beat: "cron:heartbeat:salary-reels", href: "/admin/salary-radar?vista=trend" },
       ];
       const out = [];
       const day = (t) => new Date(t).toLocaleDateString("it-IT", { day: "numeric", month: "short", timeZone: "Europe/Rome" });
