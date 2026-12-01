@@ -16,6 +16,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { uploadMedia, keepAwake, retryPending, stillPending, dropUpload } from "@/lib/richieste-upload-client";
 import { fmtBytes, firstName } from "@/lib/richieste-core";
+import { TutorialPlayer } from "@/components/TutorialPlayer";
+import { RICHIESTE_MODELLA, fmtDuration } from "@/lib/tutorial-public";
 import { createQueue, etaSeconds, etaText, stalled, progressText, inAppBrowser } from "@/lib/richieste-queue";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
@@ -160,6 +162,18 @@ function InAppNotice() {
   );
 }
 
+/** Il video che spiega la pagina: si scarica solo se lo apre. */
+function HowTo() {
+  const [open, setOpen] = useState(false);
+  const close = useCallback(() => setOpen(false), []);
+  return (
+    <>
+      <button className="btn ghost small-btn howto" onClick={() => setOpen(true)}>▶&ensp;Guarda come funziona&ensp;<span className="muted">{fmtDuration(RICHIESTE_MODELLA.durationSec)}</span></button>
+      {open && <TutorialPlayer video={RICHIESTE_MODELLA} onClose={close} />}
+    </>
+  );
+}
+
 function Ready({ d, q, queue, onRemove }) {
   const hi = firstName(d.creatorName);
   const pct = d.total ? Math.round((d.delivered / d.total) * 100) : 0;
@@ -183,6 +197,8 @@ function Ready({ d, q, queue, onRemove }) {
           <span className="small muted">{d.delivered} di {d.total} {d.total === 1 ? "ripresa caricata" : "riprese caricate"}{redo ? ` · ${redo} da rifare` : ""}</span>
         </div>
       </header>
+
+      {!allOk && <HowTo />}
 
       {allOk && <div className="card done"><h2>Tutto approvato</h2><p className="muted">Grazie! Le riprese sono tutte a posto.</p></div>}
       {!allOk && allIn && !redo && !q.items.length && <div className="card done"><h2>Hai caricato tutto</h2><p className="muted">Grazie! Le guardiamo e, se serve rifare qualcosa, la trovi segnata qui sotto con la nota.</p></div>}
@@ -373,6 +389,7 @@ body { background: #F5F4F0; }
 .ric .btn{ font:inherit; font-weight:600; font-size:1rem; background:var(--ink); color:#fff; border:1px solid var(--ink); border-radius:12px; padding:13px 20px; cursor:pointer; min-height:50px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
 .ric .btn.ghost{ background:transparent; color:var(--ink); border-color:var(--line); }
 .ric .small-btn{ min-height:42px; font-size:.92rem; justify-self:start; }
+.ric .howto{ background:var(--surface); }
 .ric .upload{ position:relative; width:100%; }
 .ric .upload input{ position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
 .ric .toast{ position:fixed; z-index:6; left:16px; right:16px; bottom:max(16px, env(safe-area-inset-bottom,0px)); background:var(--ink); color:#fff; border-radius:12px; padding:12px 16px; max-width:688px; margin:0 auto; }
