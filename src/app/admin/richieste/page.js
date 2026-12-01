@@ -18,6 +18,7 @@ import { fmtInt } from "@/lib/format";
 import { PageHead, Metric, Notice, DataTable, SectionTitle, EmptyState, card, BTN, BTN_PRIMARY, ATTN } from "@/components/ds";
 import { REQUEST_STATE, SHOT_STATE, MAX_REDO, MAX_SHOTS, whatsappText, redoText, fmtBytes } from "@/lib/richieste-core";
 import { uploadMedia } from "@/lib/richieste-upload-client";
+import { TutorialVideoButton } from "@/components/TutorialVideo";
 
 const API = "/api/admin/richieste";
 const fetcher = async (url) => {
@@ -123,9 +124,12 @@ export default function RichiestePage() {
         title="Richieste alla modella"
         subtitle="Le riprese da chiedere alla creator, con il video di esempio per ognuna e una scadenza. Lei apre un link dal telefono, gira e carica; qui guardi ogni file e lo approvi o chiedi di rifarlo."
         actions={(!error || editor) && (
-          <button onClick={() => { if (editor) closeEditor(); else setEditor({ initial: null }); }} style={editor ? BTN : BTN_PRIMARY}>
-            {editor ? <X size={15} /> : <Plus size={15} />}{editor ? "Chiudi" : "Nuova richiesta"}
-          </button>
+          <>
+            <TutorialVideoButton id="richieste-agenzia" />
+            <button onClick={() => { if (editor) closeEditor(); else setEditor({ initial: null }); }} style={editor ? BTN : BTN_PRIMARY}>
+              {editor ? <X size={15} /> : <Plus size={15} />}{editor ? "Chiudi" : "Nuova richiesta"}
+            </button>
+          </>
         )}
       />
 
