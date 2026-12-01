@@ -25,7 +25,7 @@ const CSS = `
 .rt-hit{position:absolute;inset:0;border:0;background:none;padding:0;cursor:pointer;z-index:2}
 .rt-hit:focus-visible{outline:3px solid #fff;outline-offset:-5px;border-radius:16px}
 .rt-top{position:absolute;z-index:3;top:0;left:0;right:0;padding:12px;display:flex;align-items:center;gap:6px;pointer-events:none;background:linear-gradient(180deg,rgba(0,0,0,.62),rgba(0,0,0,0))}
-.rt-bot{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:52px 12px 12px;pointer-events:none;background:linear-gradient(0deg,rgba(0,0,0,.86),rgba(0,0,0,.55) 55%,rgba(0,0,0,0))}
+.rt-bot{position:absolute;z-index:3;left:0;right:0;bottom:0;padding:64px 12px 12px;pointer-events:none;background:linear-gradient(0deg,rgba(0,0,0,.9),rgba(0,0,0,.82) 62%,rgba(0,0,0,.5) 80%,rgba(0,0,0,0))}
 .rt-top>*,.rt-bot a,.rt-bot button,.rt-bot [title]{pointer-events:auto}
 .rt-copies{display:inline-flex;gap:5px;align-items:center;margin:4px 0 0 -6px;padding:4px 6px;border:0;border-radius:8px;background:none;color:#fff;font:inherit;font-size:12.5px;cursor:pointer;text-align:left;text-decoration:underline;text-decoration-color:rgba(255,255,255,.45);text-underline-offset:3px}
 .rt-copies:hover{background:rgba(255,255,255,.16)}
@@ -162,10 +162,10 @@ export default function ReelsView({ me }) {
       const d = await res.json().catch(() => ({}));
       if (!res.ok) throw new Error(d.error || "Non salvato, riprova.");
       await mutate();
-    } catch (e) { setMsg(e.message); } finally { setBusy(null); }
+    } catch (e) { setMsg({ text: e.message, bad: true }); } finally { setBusy(null); }
   }
   async function reread() {
-    setBusy("read"); setMsg("Leggo i reel: ci vogliono un paio di minuti.");
+    setBusy("read"); setMsg({ text: "Leggo i reel: ci vogliono un paio di minuti." });
     try {
       const res = await fetch(API, { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ action: "refresh" }) });
       const d = await res.json().catch(() => ({}));
@@ -173,9 +173,9 @@ export default function ReelsView({ me }) {
       const x = d.result || {};
       const probs = [x.ours?.error && `nostre: ${x.ours.error}`, x.altre?.error && `altre: ${x.altre.error}`].filter(Boolean);
       mutateBase();
-      setMsg(x.busy ? "C'è già una lettura in corso." : probs.length ? `Letto in parte (${probs.join("; ")}).` : `Letti ${fmtFull(x.ours?.reels)} reel nostri e ${fmtFull(x.altre?.reels)} delle altre agenzie.`);
+      setMsg({ bad: probs.length > 0, text: x.busy ? "C'è già una lettura in corso." : probs.length ? `Letto in parte (${probs.join("; ")}).` : `Letti ${fmtFull(x.ours?.reels)} reel nostri e ${fmtFull(x.altre?.reels)} delle altre agenzie.` });
       await mutate();
-    } catch (e) { setMsg(e.message); } finally { setBusy(null); }
+    } catch (e) { setMsg({ text: e.message, bad: true }); } finally { setBusy(null); }
   }
   const apply = (e) => { e?.preventDefault(); set(draft); };
   const reset = () => { setQ(""); setDraft({}); set({ ...DEF, giorni: f.giorni }); };
@@ -242,7 +242,7 @@ export default function ReelsView({ me }) {
         {head.failed.length > 0 && <span><b style={{ fontWeight: 500, color: CP.textPrimary }}>Lettura non riuscita</b>, si riprova la prossima notte: {head.failed.map((h) => `@${h}`).join(", ")}.</span>}
       </Spiega>
 
-      {msg && <Notice>{msg}</Notice>}
+      {msg && (msg.bad ? <Notice>{msg.text}</Notice> : <div role="status" style={{ fontSize: 13, color: CP.textSecondary, margin: "0 0 14px" }}>{msg.text}</div>)}
       {error && <Notice danger>{error.message}</Notice>}
       {stale && <Notice danger>I reel delle nostre sono fermi al {fmtDate(head.readAt.ours)}: la lettura notturna non è arrivata.</Notice>}
       {staleA && <Notice danger>I reel delle altre agenzie sono fermi al {fmtDate(head.readAt.altre)}.{head.canAdmin && head.lastError ? ` Ultimo errore: ${head.lastError}.` : ""}</Notice>}
