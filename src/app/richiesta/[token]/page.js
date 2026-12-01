@@ -4,9 +4,11 @@
  * /richiesta/[token] — le riprese da girare, viste dalla modella (26/11/2026).
  *
  * Pagina ESTERNA senza chrome interno (AppShell.isBareRoute): la modella non ha un account, il link
- * personale è l'auth. Una ripresa alla volta, in fila: il video di esempio che parte da solo, cosa
- * fare, outfit, cosa dire, la nota vocale; sotto, il caricamento dal telefono (dritto nello spazio
- * privato, a pezzi, con lo schermo tenuto acceso) e lo stato di ogni ripresa.
+ * personale è l'auth. Una ripresa alla volta (01/12/2026: prima erano tutte in fila, con tutti gli esempi
+ * che partivano insieme): in alto i numeri delle riprese, poi il video di esempio, cosa fare, outfit, cosa
+ * dire, la nota vocale; sotto, il caricamento dal telefono (dritto nello spazio privato, a pezzi, con lo
+ * schermo tenuto acceso). Mentre carica una può guardare la successiva. Di solito ci arriva dalla sua
+ * pagina fissa, /riprese/[token].
  *
  * Regole dallo studio (reports/richieste-modella-cp.html): riferimento per OGNI ripresa, scadenza
  * scritta in parole, le modifiche si chiedono solo su ciò che è scritto qui, la nota di «da rifare»
@@ -16,9 +18,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useParams } from "next/navigation";
 import { uploadMedia, keepAwake, retryPending, stillPending, dropUpload } from "@/lib/richieste-upload-client";
 import { fmtBytes, firstName } from "@/lib/richieste-core";
-import { TutorialPlayer } from "@/components/TutorialPlayer";
-import { RICHIESTE_MODELLA, fmtDuration } from "@/lib/tutorial-public";
-import { createQueue, etaSeconds, etaText, stalled, progressText, inAppBrowser } from "@/lib/richieste-queue";
+import { MODEL_CSS } from "@/components/richieste/model-css";
+import { HowTo } from "@/components/richieste/HowTo";
+import { InAppNotice } from "@/components/richieste/InAppNotice";
+import { createQueue, etaSeconds, etaText, stalled, progressText } from "@/lib/richieste-queue";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
 const STATE_LABEL = { da_girare: "Da girare", da_rifare: "Da rifare", da_vedere: "Caricata", approvata: "Approvata" };
@@ -117,9 +120,10 @@ export default function RichiestaModella() {
 
   return (
     <div className="ric">
-      <style>{CSS}</style>
+      <style>{MODEL_CSS}</style>
       <main className="wrap">
         <div className="brand"><span className="wordmark">House of Creators</span></div>
+        <BackHome />
         {load.status === "loading" && <div className="card msg"><p className="muted">Apro le tue riprese…</p></div>}
         {load.status === "invalid" && <div className="card msg"><h2>Link non valido</h2><p className="muted">Controlla di averlo copiato tutto, o chiedine uno nuovo a chi te l'ha mandato.</p></div>}
         {load.status === "expired" && <div className="card msg"><h2>Questo link è scaduto</h2><p className="muted">Chiedine uno nuovo a chi te l'ha mandato.</p></div>}
@@ -147,31 +151,12 @@ function UploadBar({ q }) {
   );
 }
 
-/** Dentro Instagram e simili la pagina può chiudersi da sola a metà caricamento: meglio dirlo prima. */
-function InAppNotice() {
-  const [app, setApp] = useState(null);
-  const [copied, setCopied] = useState(false);
-  useEffect(() => { setApp(inAppBrowser(navigator.userAgent)); }, []);
-  if (!app) return null;
-  const copy = async () => { try { await navigator.clipboard.writeText(window.location.href); setCopied(true); } catch { setCopied(false); } };
-  return (
-    <div className="card inapp">
-      <p><strong>Sei dentro {app}.</strong> Per caricare i video apri la pagina nel browser del telefono: tocca i tre puntini in alto e scegli «Apri nel browser».</p>
-      <button className="btn ghost small-btn" onClick={copy}>{copied ? "Link copiato" : "Copia il link"}</button>
-    </div>
-  );
-}
-
-/** Il video che spiega la pagina: si scarica solo se lo apre. */
-function HowTo() {
-  const [open, setOpen] = useState(false);
-  const close = useCallback(() => setOpen(false), []);
-  return (
-    <>
-      <button className="btn ghost small-btn howto" onClick={() => setOpen(true)}>▶&ensp;Guarda come funziona&ensp;<span className="muted">{fmtDuration(RICHIESTE_MODELLA.durationSec)}</span></button>
-      {open && <TutorialPlayer video={RICHIESTE_MODELLA} onClose={close} />}
-    </>
-  );
+/** Il ritorno alla sua pagina: c'è solo se su questo telefono l'ha già aperta (il suo link non sta qui). */
+function BackHome() {
+  const [href, setHref] = useState(null);
+  useEffect(() => { try { const t = localStorage.getItem("ric-spazio"); if (/^[a-f0-9]{32}$/.test(t || "")) setHref(`/riprese/${t}`); } catch { /* niente */ } }, []);
+  // ricarica vera: se c'è un caricamento in corso il browser chiede conferma
+  return href ? <a className="back" href={href}>‹ Le mie riprese</a> : null;
 }
 
 function Ready({ d, q, queue, onRemove }) {
@@ -182,6 +167,14 @@ function Ready({ d, q, queue, onRemove }) {
   const redo = d.counts?.da_rifare || 0;
   // la scadenza riguarda ciò che non è mai stato caricato: un rifacimento non è un ritardo
   const missing = d.counts?.da_girare || 0;
+  // si parte dalla prima da fare; poi decide lei, una rilettura non la sposta
+  const [cur, setCur] = useState(() => { const i = d.shots.findIndex((s) => s.state === "da_rifare" || s.state === "da_girare"); return d.shots[i < 0 ? 0 : i]?.id; });
+  const at = Math.max(0, d.shots.findIndex((s) => s.id === cur));
+  const top = useRef(null);
+  const show = (i) => { setCur(d.shots[i].id); top.current?.scrollIntoView({ block: "start" }); };
+  const working = (s) => q.items.some((x) => x.shotId === s.id && x.status !== "err");
+  const shot = d.shots[at];
+  const many = d.shots.length > 1;
   return (
     <>
       <InAppNotice />
@@ -198,18 +191,34 @@ function Ready({ d, q, queue, onRemove }) {
         </div>
       </header>
 
-      {!allOk && <HowTo />}
-
       {allOk && <div className="card done"><h2>Tutto approvato</h2><p className="muted">Grazie! Le riprese sono tutte a posto.</p></div>}
       {!allOk && allIn && !redo && !q.items.length && <div className="card done"><h2>Hai caricato tutto</h2><p className="muted">Grazie! Le guardiamo e, se serve rifare qualcosa, la trovi segnata qui sotto con la nota.</p></div>}
 
       {d.note && <section className="card note"><p className="eyebrow">Per questa volta</p><p className="pre">{d.note}</p></section>}
 
-      <p className="small muted rule-line">Le modifiche te le chiediamo solo su ciò che è scritto qui. Dove c'è un video di esempio, guardalo prima di girare.</p>
-
+      <div ref={top} style={{ marginBottom: -18 }} />
+      {many && (
+        <nav className="steps" aria-label="Le riprese">
+          {d.shots.map((s, i) => (
+            <button key={s.id} className={`step s-${s.state}`} aria-current={i === at ? "step" : undefined} aria-label={`Ripresa ${s.n}: ${working(s) ? "in caricamento" : STATE_LABEL[s.state]}`} onClick={() => show(i)}>
+              {s.n}{working(s) ? " ↑" : s.state === "approvata" ? " ✓" : s.state === "da_vedere" ? " •" : s.state === "da_rifare" ? " ↺" : ""}
+            </button>
+          ))}
+        </nav>
+      )}
+      {/* la coda dei caricamenti vive nella pagina: cambiare ripresa non la ferma */}
       <ol className="shots">
-        {d.shots.map((s) => <Shot key={s.id} s={s} total={d.total} q={q} mine={q.items.filter((x) => x.shotId === s.id)} queue={queue} onRemove={onRemove} uploads={d.uploads} />)}
+        {shot && <Shot key={shot.id} s={shot} total={d.total} q={q} mine={q.items.filter((x) => x.shotId === shot.id)} queue={queue} onRemove={onRemove} uploads={d.uploads} />}
       </ol>
+      {many && (
+        <div className="stepnav">
+          {at > 0 && <button className="btn ghost" onClick={() => show(at - 1)}>‹ Ripresa {at}</button>}
+          {at < d.shots.length - 1 && <button className={`btn${["da_girare", "da_rifare"].includes(shot?.state) && !working(shot) ? " ghost" : ""}`} onClick={() => show(at + 1)}>Ripresa {at + 2} ›</button>}
+        </div>
+      )}
+      <p className="small muted center">Le modifiche te le chiediamo solo su ciò che è scritto qui. Dove c'è un video di esempio, guardalo prima di girare.</p>
+
+      {!allOk && <HowTo />}
       <p className="small muted center">{q.items.length ? "Quando ha finito di caricare puoi" : "Puoi"} chiudere la pagina e riaprire lo stesso link quando vuoi: ciò che hai caricato resta qui.</p>
     </>
   );
@@ -230,7 +239,7 @@ function Shot({ s, total, q, mine, queue, onRemove, uploads }) {
         <span className="eyebrow">Ripresa {s.n} di {total}</span>
         <span className={`chip c-${s.state}`}>{s.state === "approvata" ? "✓ " : ""}{label}</span>
       </div>
-      <h2>{s.title}</h2>
+      {s.title !== `Ripresa ${s.n}` && <h2>{s.title}</h2>}
 
       {s.state === "da_rifare" && s.redoNote && <div className="redo"><strong>Da rifare:</strong> {s.redoNote}</div>}
 
@@ -277,7 +286,7 @@ function Shot({ s, total, q, mine, queue, onRemove, uploads }) {
       {!uploadingHere && s.upload && !s.upload.ok && s.state !== "approvata" && <p className="small muted">{s.upload.error}</p>}
 
       {!waiting && s.upload?.ok && uploads && (
-        <label className={`btn upload${s.takes.length || uploadingHere ? " ghost" : ""}`} onClick={() => setPreparing(true)}>
+        <label className={`btn upload${(s.takes.length && s.state !== "da_rifare") || uploadingHere ? " ghost" : ""}`} onClick={() => setPreparing(true)}>
           {uploadingHere ? "Aggiungi altri file" : s.state === "da_rifare" ? "Carica la nuova versione" : s.takes.length ? "Carica un'altra versione" : "Carica la ripresa"}
           <input type="file" accept="video/*,image/*" multiple
             ref={picker} onClick={(e) => e.stopPropagation()}
@@ -314,85 +323,3 @@ function QueueItem({ x, active, queue }) {
     </li>
   );
 }
-
-// Palette fissa chiara, come la scheda numeri: la modella la apre da un messaggio, sul telefono.
-const CSS = `
-body { background: #F5F4F0; }
-.ric { --bg:#F5F4F0; --surface:#FFFFFF; --ink:#16161A; --muted:#6A6A72; --line:#E4E2DC; --soft:#F0EFEA;
-  --accent:#2F54D6; --accent-soft:#EAEFFD; --ok:#1F7A4D; --ok-soft:#E7F3EC; --warn:#9A5B00; --warn-soft:#FBF1DF; --bad:#B4332E;
-  min-height:100vh; background:var(--bg); color:var(--ink); color-scheme: light;
-  font-family: var(--cp-font), Inter, -apple-system, system-ui, "Segoe UI", sans-serif; font-size:16px; line-height:1.55; -webkit-font-smoothing:antialiased; }
-.ric *{ box-sizing:border-box; }
-.ric .wrap{ max-width:720px; margin:0 auto; padding: 18px max(16px, env(safe-area-inset-right,0px)) 120px max(16px, env(safe-area-inset-left,0px)); display:grid; gap:18px; }
-.ric h1,.ric h2{ margin:0; letter-spacing:-0.015em; text-wrap:balance; }
-.ric h1{ font-size:clamp(1.7rem,6vw,2.3rem); line-height:1.1; font-weight:650; }
-.ric h2{ font-size:1.25rem; font-weight:650; line-height:1.25; }
-.ric p{ margin:0; }
-.ric a{ color:var(--accent); }
-.ric .brand{ display:flex; justify-content:center; padding:2px 0 4px; }
-.ric .wordmark{ font-size:.74rem; letter-spacing:.22em; text-transform:uppercase; color:var(--muted); font-weight:600; }
-.ric .eyebrow{ font-size:.74rem; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; }
-.ric .muted{ color:var(--muted); }
-.ric .small{ font-size:.88rem; }
-.ric .center{ text-align:center; }
-.ric .err{ color:var(--bad); }
-.ric .pre{ white-space:pre-wrap; }
-.ric .card{ background:var(--surface); border:1px solid var(--line); border-radius:18px; padding:20px; min-width:0; }
-.ric .msg{ display:grid; gap:10px; text-align:center; padding:40px 22px; justify-items:center; }
-.ric .head{ display:grid; gap:10px; padding:6px 0 2px; }
-.ric .due{ font-size:1.02rem; }
-.ric .due.late{ color:var(--warn); }
-.ric .progress{ display:grid; gap:6px; }
-.ric .bar{ height:6px; border-radius:9px; background:var(--line); overflow:hidden; }
-.ric .bar span{ display:block; height:100%; background:var(--ink); border-radius:9px; transition:width .25s ease; }
-.ric .done{ border-color:var(--ok); background:var(--ok-soft); display:grid; gap:4px; }
-.ric .note{ display:grid; gap:6px; }
-.ric .rule-line{ padding:0 4px; }
-.ric .shots{ list-style:none; margin:0; padding:0; display:grid; gap:16px; }
-.ric .shot{ display:grid; gap:14px; }
-.ric .shot.st-approvata{ opacity:.86; }
-.ric .shot-head{ display:flex; justify-content:space-between; align-items:center; gap:10px; flex-wrap:wrap; }
-.ric .chip{ font-size:.8rem; font-weight:600; border-radius:999px; padding:4px 10px; border:1px solid var(--line); background:var(--soft); color:var(--muted); white-space:nowrap; }
-.ric .chip.c-da_rifare{ background:var(--warn-soft); border-color:var(--warn); color:var(--warn); }
-.ric .chip.c-da_vedere{ background:var(--accent-soft); border-color:var(--accent); color:var(--accent); border-style:dashed; }
-.ric .chip.c-approvata{ background:var(--ok-soft); border-color:var(--ok); color:var(--ok); }
-.ric .redo{ background:var(--warn-soft); border:1px solid var(--warn); color:#5c3700; border-radius:12px; padding:12px 14px; }
-.ric .ref{ display:grid; gap:10px; }
-.ric .ref video, .ric .ref img{ width:100%; max-height:70vh; border-radius:14px; background:#111; object-fit:contain; display:block; }
-.ric .brief{ margin:0; display:grid; gap:4px 0; }
-.ric .brief dt{ font-size:.74rem; letter-spacing:.08em; text-transform:uppercase; color:var(--muted); font-weight:600; margin-top:8px; }
-.ric .brief dt:first-child{ margin-top:0; }
-.ric .brief dd{ margin:0; }
-.ric .quote{ font-size:1.08rem; font-weight:500; }
-.ric .voice{ display:grid; gap:6px; }
-.ric .voice audio{ width:100%; }
-.ric .takes{ display:grid; gap:8px; border-top:1px solid var(--line); padding-top:12px; }
-.ric .takes ul{ list-style:none; margin:0; padding:0; display:grid; grid-template-columns:repeat(auto-fill,minmax(140px,1fr)); gap:10px; }
-.ric .takes li{ display:grid; gap:4px; min-width:0; }
-.ric .takes video, .ric .takes img{ width:100%; aspect-ratio:9/16; object-fit:cover; border-radius:10px; background:#111; display:block; }
-.ric .noprev{ aspect-ratio:9/16; border-radius:10px; background:var(--soft); display:grid; place-items:center; text-align:center; padding:8px; }
-.ric .take-meta{ display:flex; justify-content:space-between; gap:6px; flex-wrap:wrap; }
-.ric .link{ font:inherit; background:none; border:0; color:var(--accent); padding:0; cursor:pointer; text-decoration:underline; }
-.ric .tap{ min-height:40px; padding:6px 8px; }
-.ric .bad{ color:var(--bad); }
-.ric .sure{ display:inline-flex; align-items:center; flex-wrap:wrap; gap:2px; }
-.ric .stale{ background:var(--warn-soft); border-color:var(--warn); color:#5c3700; padding:12px 16px; }
-.ric .queue{ list-style:none; margin:0; padding:0; display:grid; gap:10px; }
-.ric .qi{ display:grid; gap:6px; border:1px solid var(--line); border-radius:12px; padding:12px 14px; min-width:0; }
-.ric .qi .bar span{ background:var(--accent); }
-.ric .qh{ display:flex; justify-content:space-between; align-items:center; gap:10px; min-width:0; }
-.ric .qn{ overflow:hidden; text-overflow:ellipsis; white-space:nowrap; min-width:0; }
-.ric .qa{ display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
-.ric .inapp{ background:var(--warn-soft); border-color:var(--warn); color:#5c3700; display:grid; gap:10px; }
-.ric .upbar{ position:fixed; left:0; right:0; bottom:0; z-index:5; background:var(--ink); color:#fff; padding:12px 16px max(12px, env(safe-area-inset-bottom,0px)); display:grid; gap:2px; text-align:center; }
-.ric .upbar .small{ opacity:.8; }
-.ric .btn{ font:inherit; font-weight:600; font-size:1rem; background:var(--ink); color:#fff; border:1px solid var(--ink); border-radius:12px; padding:13px 20px; cursor:pointer; min-height:50px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
-.ric .btn.ghost{ background:transparent; color:var(--ink); border-color:var(--line); }
-.ric .small-btn{ min-height:42px; font-size:.92rem; justify-self:start; }
-.ric .howto{ background:var(--surface); }
-.ric .upload{ position:relative; width:100%; }
-.ric .upload input{ position:absolute; inset:0; opacity:0; cursor:pointer; width:100%; }
-.ric .toast{ position:fixed; z-index:6; left:16px; right:16px; bottom:max(16px, env(safe-area-inset-bottom,0px)); background:var(--ink); color:#fff; border-radius:12px; padding:12px 16px; max-width:688px; margin:0 auto; }
-.ric .toast.up{ bottom:calc(84px + env(safe-area-inset-bottom,0px)); }
-.ric button:focus-visible, .ric a:focus-visible, .ric .upload:focus-within{ outline:2px solid var(--accent); outline-offset:2px; }
-`;

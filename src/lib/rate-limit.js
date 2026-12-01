@@ -65,6 +65,7 @@ export const LIMITS = {
   // direttamente dal Blob, quindi non passano da qui.
   richiesta_form:   [{ window: 60, max: 90 }, { window: 86400, max: 4000 }], // per link
   richiesta_upload: [{ window: 3600, max: 240 }],                            // per link
+  richiesta_push:   [{ window: 3600, max: 20 }],                             // avvisi accesi/spenti, per link
   richiesta_ip:     [{ window: 60, max: 300 }],                              // per IP, solo freno ai loop
 };
 

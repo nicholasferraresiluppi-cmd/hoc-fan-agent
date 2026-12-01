@@ -52,6 +52,9 @@ const isPublicRoute = createRouteMatcher([
   // da sole col token del link (lib/richieste: validità, scadenza) + tetti per link e per IP; i suoi
   // file si caricano solo su slot concessi a quel link e si guardano con link firmati a scadenza.
   '/richiesta/(.*)', '/api/richiesta/(.*)',
+  // La pagina fissa della modella con gli avvisi sul telefono (01/12/2026): stessa difesa, col token suo
+  // (lib/richieste-spazio: vale solo il link in vigore) + tetti. Mostra titoli e scadenze, nessun file.
+  '/riprese/(.*)', '/api/riprese/(.*)',
 ]);
 const isApiRoute = createRouteMatcher(['/api/(.*)']);
 

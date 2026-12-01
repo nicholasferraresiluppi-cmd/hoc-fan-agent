@@ -257,7 +257,7 @@ export function sanitizeRequest(input = {}, { existing = null, newId, now = Date
       ref: prev?.ref || null,     // file caricati dall'app: li cambia solo la route dell'app
       voice: prev?.voice || null,
     };
-    if (!shot.title) errors.push(`Dai un nome alla ripresa ${i + 1}.`);
+    if (!shot.title) shot.title = `Ripresa ${i + 1}`; // il nome è comodo, non obbligatorio
     if (refLink && !shot.refLink) errors.push(`Il link di riferimento della ripresa ${i + 1} non è un indirizzo web.`);
     shots.push(shot);
   });
@@ -356,6 +356,7 @@ export function firstName(name) {
   return String(name || "").trim().split(/\s+/)[0] || "";
 }
 
+// Il link nei messaggi è quello della SUA pagina (/riprese/…), sempre lo stesso: non ne perde uno a settimana.
 export function whatsappText(rec, link, now = Date.now()) {
   const n = rec?.shots?.length || 0;
   const someRef = (rec?.shots || []).filter((s) => s.ref || s.refLink).length;
@@ -364,22 +365,128 @@ export function whatsappText(rec, link, now = Date.now()) {
   return [
     `Ciao${hi ? " " + hi : ""}! 🤍`,
     `Ecco le riprese di «${rec?.title || "questa settimana"}»: ${n} ${n === 1 ? "ripresa" : "riprese"}, ${someRef === 0 ? "con scritto cosa fare" : someRef === n ? `${n === 1 ? "" : "ognuna "}con il video di esempio e cosa fare` : "con scritto cosa fare e, dove c'è, il video di esempio"}.`,
-    `Le carichi dal telefono direttamente da qui, ${dl.late ? "appena puoi" : dl.text}:`,
+    `Le trovi nella tua pagina e le carichi da lì, ${dl.late ? "appena puoi" : dl.text}:`,
     link,
   ].join("\n");
 }
 
-/** Messaggio quando c'è qualcosa da rifare: lei lo sa da qui, non riaprendo il link per caso. */
+/** Messaggio quando si è finito di guardare: cosa rifare con le note, oppure che è tutto approvato. */
 export function redoText(rec, link) {
   const todo = (rec?.shots || []).map((s, i) => ({ n: i + 1, title: s.title, state: s.state, note: s.redoNote || "" })).filter((s) => s.state === "da_rifare");
   const hi = firstName(rec?.creator?.name);
+  const ciao = `Ciao${hi ? " " + hi : ""}! 🤍`;
+  if (!todo.length) return [ciao, `Le riprese di «${rec?.title || "questa settimana"}» sono tutte approvate, grazie! ✨`].join("\n");
   return [
-    `Ciao${hi ? " " + hi : ""}! 🤍`,
+    ciao,
     `Ho guardato «${rec?.title || "le riprese"}»: ${todo.length === 1 ? "c'è una ripresa da rifare" : `ci sono ${todo.length} riprese da rifare`}.`,
     ...todo.map((s) => `${s.n}. ${s.title}${s.note ? `: ${s.note}` : ""}`),
-    `La nuova versione la carichi sempre da qui:`,
+    `La nuova versione la carichi sempre dalla tua pagina:`,
     link,
   ].join("\n");
+}
+
+/** Messaggio quando mancano ancora riprese. Il tono non mette fretta. */
+export function remindText(rec, link, now = Date.now()) {
+  const c = rec?.counts || {};
+  const n = (c.da_girare || 0) + (c.da_rifare || 0);
+  const dl = deadlineText(rec?.deadline, now);
+  const hi = firstName(rec?.creator?.name);
+  return [
+    `Ciao${hi ? " " + hi : ""}! 🤍`,
+    `Per «${rec?.title || "le riprese"}» ${n === 1 ? "manca ancora una ripresa" : `mancano ancora ${n} riprese`}${!c.da_girare ? "" : dl.late ? ": appena riesci" : `, ${dl.text}`}.`,
+    `Le trovi nella tua pagina. Se qualcosa non ti è chiaro scrivimi qui:`,
+    link,
+  ].join("\n");
+}
+
+// ── Di chi è la mossa ──────────────────────────────────────────────────────
+/**
+ * Una riga sola: a chi tocca e cosa. `noi` = chi gestisce i social, `lei` = la modella, `fine`.
+ * r = il riepilogo di una richiesta (summary in richieste.js).
+ */
+export function turnOf(r) {
+  const c = r?.counts || {};
+  const n = (x, one, many) => (x === 1 ? one : many.replace("%", x));
+  if (c.da_vedere > 0) return { who: "noi", action: "guarda", text: n(c.da_vedere, "Una ripresa da guardare", "% riprese da guardare") };
+  if (r?.toTell) return { who: "noi", action: "avvisa", text: c.da_rifare ? "Dille cosa rifare" : "Dille che è tutto approvato" };
+  // finché lei ha ancora qualcosa da girare la mossa è sua: i file già buoni si scaricano comunque
+  if (r?.toEdit > 0 && !c.da_girare && !c.da_rifare) return { who: "noi", action: "monta", text: n(r.toEdit, "Un file approvato da montare", "% file approvati da montare") };
+  if (r?.state === "approvata") return { who: "fine", action: null, text: "Tutto approvato" };
+  if (r?.state === "pronta") return { who: "noi", action: "manda", text: "Da mandare" };
+  if (c.da_rifare > 0 && !c.da_girare) return { who: "lei", action: "rifare", text: n(c.da_rifare, "Sta rifacendo una ripresa", "Sta rifacendo % riprese") };
+  const left = (c.da_girare || 0) + (c.da_rifare || 0);
+  return { who: "lei", action: "girare", text: n(left, "Manca una ripresa", "Mancano % riprese") };
+}
+
+/** La creator a cui appartiene una richiesta: il nome senza accenti (lo slug può venire da elenchi diversi). */
+export const creatorKey = (c) => slugify(c?.name || c);
+
+/** Tutto ciò che riguarda una creator, in un oggetto per creator: prima chi aspetta noi, poi chi gira. */
+export function groupByCreator(list = []) {
+  const by = new Map();
+  for (const r of list) {
+    const key = creatorKey(r.creator);
+    if (!key) continue;
+    if (!by.has(key)) by.set(key, { key, name: r.creator.name, requests: [] });
+    by.get(key).requests.push(r);
+  }
+  return [...by.values()].map((g) => {
+    const turns = g.requests.map((r) => ({ r, t: turnOf(r) }));
+    const first = ["guarda", "avvisa", "manda", "monta"];
+    const noi = turns.filter((x) => x.t.who === "noi").sort((a, b) => first.indexOf(a.t.action) - first.indexOf(b.t.action)), lei = turns.filter((x) => x.t.who === "lei");
+    const next = lei.map((x) => x.r.deadline).filter(Boolean).sort((a, b) => a - b)[0] || null;
+    return { ...g, noi: noi.length, lei: lei.length, late: g.requests.some((r) => r.late), first: noi[0]?.t.text || lei[0]?.t.text || "Niente in corso", next };
+  }).sort((a, b) => (b.noi > 0) - (a.noi > 0) || (b.late - a.late) || (a.next || Infinity) - (b.next || Infinity) || a.name.localeCompare(b.name, "it"));
+}
+
+// ── La pagina della modella (/riprese/[token]) ─────────────────────────────
+/** Una richiesta che lei può vedere: mandata, aperta o già iniziata. Le bozze restano qui dentro. */
+export const visibleToModel = (r) => Boolean(r?.sentAt || r?.openedAt || r?.lastUploadAt);
+
+/** Cosa le mostriamo di una richiesta: niente stati nostri, niente chi ha fatto cosa. */
+export function modelCard(r) {
+  const c = r.counts || {};
+  const todo = (c.da_girare || 0) + (c.da_rifare || 0);
+  const what = c.da_rifare > 0 ? "redo" : c.da_girare > 0 ? (r.delivered > 0 ? "go_on" : "start") : c.da_vedere > 0 ? "wait" : "done";
+  return {
+    token: r.token, title: r.title, total: r.total, delivered: r.delivered, approved: c.approvata || 0, redo: c.da_rifare || 0, todo, what,
+    deadline: r.deadline, deadlineText: r.deadlineText, late: r.late, open: r.link === "open",
+    lastUploadAt: r.lastUploadAt || null,
+  };
+}
+
+/** adesso = la prossima da fare; poi = le altre aperte; attesa = le stiamo guardando; fatte = approvate. */
+export function modelHome(list = []) {
+  const cards = list.filter(visibleToModel).map(modelCard);
+  const todo = cards.filter((c) => c.todo > 0 && c.open).sort((a, b) => (b.redo > 0) - (a.redo > 0) || (a.deadline || 0) - (b.deadline || 0));
+  const desc = (a, b) => (b.deadline || 0) - (a.deadline || 0);
+  return { now: todo[0] || null, next: todo.slice(1), waiting: cards.filter((c) => c.what === "wait").sort(desc), done: cards.filter((c) => c.what === "done").sort(desc).slice(0, 12) };
+}
+
+// ── Avvisi sul telefono ────────────────────────────────────────────────────
+// Si leggono anche a schermo bloccato: mai note di rifacimento, mai cosa deve girare.
+export function pushText(kind, rec, now = Date.now()) {
+  const c = rec?.counts || {};
+  const title = rec?.title || "Le tue riprese";
+  const dl = deadlineText(rec?.deadline, now);
+  if (kind === "new") return { title: "Nuove riprese da girare", body: `${title}${dl.late ? "" : ` · ${dl.text}`}` };
+  if (kind === "told") return c.da_rifare > 0
+    ? { title: c.da_rifare === 1 ? "Una ripresa da rifare" : `${c.da_rifare} riprese da rifare`, body: `${title}: trovi la nota nella tua pagina` }
+    : { title: "Tutto approvato, grazie", body: title };
+  if (kind === "remind") return { title: "Ti aspettano delle riprese", body: `${title}${c.da_girare > 0 && !dl.late ? ` · ${dl.text}` : ""}` };
+  return { title: "Avvisi attivi", body: "Ti scriviamo qui quando ci sono riprese nuove o qualcosa da rifare." };
+}
+
+// Solo i servizi di avviso dei browser: l'indirizzo lo manda il telefono, non deve poter puntare altrove.
+const PUSH_HOSTS = [/^fcm\.googleapis\.com$/, /^android\.googleapis\.com$/, /^updates\.push\.services\.mozilla\.com$/, /\.push\.apple\.com$/, /\.notify\.windows\.com$/];
+const B64U = /^[A-Za-z0-9_-]+$/;
+export function cleanSubscription(sub) {
+  let u;
+  try { u = new URL(String(sub?.endpoint || "")); } catch { return null; }
+  const p256dh = String(sub?.keys?.p256dh || ""), auth = String(sub?.keys?.auth || "");
+  if (u.protocol !== "https:" || u.port || u.username || String(sub.endpoint).length > 800 || !PUSH_HOSTS.some((re) => re.test(u.hostname))) return null;
+  if (!B64U.test(p256dh) || p256dh.length < 80 || p256dh.length > 100 || !B64U.test(auth) || auth.length < 20 || auth.length > 30) return null;
+  return { endpoint: u.toString(), keys: { p256dh, auth } };
 }
 
 /** Vista per la modella: solo ciò che le serve (niente chi l'ha creata, niente note interne). */

@@ -165,6 +165,7 @@
  "/profilo",
  "/profilo/certificazioni",
  "/richiesta/[token]",
+ "/riprese/[token]",
  "/sign-in/[[...sign-in]]",
  "/sign-up/[[...sign-up]]",
  "/t/[id]",
