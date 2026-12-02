@@ -9,7 +9,9 @@ import { listMonths, getMonth, saveMonth, ConflictError } from "@/lib/compensi";
 import { monthLabel } from "@/lib/compensi-core";
 import { sanitizeLists, seedLists, replaceInLines, LIST_KINDS } from "@/lib/acct-lists-core";
 import { logChanges } from "@/lib/acct-changes";
-import { diffCompensiMonth } from "@/lib/acct-changes-core";
+import { diffCompensiMonth, diffSplitConfig } from "@/lib/acct-changes-core";
+import { getSplitConfig, saveSplitConfig } from "@/lib/split";
+import { sameName } from "@/lib/acct-lists-core";
 
 const P = process.env.ACCOUNTING_KV_PREFIX || "acct";
 const K = `${P}:lists`;
@@ -39,7 +41,7 @@ export async function saveLists(input, { by, expectRev = null }) {
 }
 
 /** Sostituisce un valore nelle righe di TUTTI i mesi dei compensi (es. «Giula ottorini» → «Giulia Ottorini»). */
-export async function replaceValue(kind, from, to, { by }) {
+export async function replaceValue(kind, from, to, { by, owner = false }) {
   if (!LIST_KINDS[kind]) throw new Error("elenco sconosciuto");
   let lines = 0;
   const months = [];
@@ -51,6 +53,17 @@ export async function replaceValue(kind, from, to, { by }) {
     const doc = await saveMonth(m, { ...prev, lines: nextLines }, { by });
     await logChanges(diffCompensiMonth(prev, doc), by);
     lines += changed; months.push(monthLabel(m));
+  }
+  // collaborazioni (accordi): squadra e mansione stanno lì (le cambia solo il titolare, come nel Conto)
+  const field = { squads: "squadra", roles: "mansione" }[kind];
+  if (field && owner) {
+    const cfg = await getSplitConfig();
+    const hit = (cfg.people || []).filter((x) => x[field] && sameName(x[field], from));
+    if (hit.length) {
+      const saved = await saveSplitConfig({ ...cfg, people: cfg.people.map((x) => (hit.includes(x) ? { ...x, [field]: String(to || "").trim() } : x)) }, { by });
+      await logChanges(diffSplitConfig(cfg, saved), by);
+      lines += hit.length; months.push("collaborazioni");
+    }
   }
   return { lines, months };
 }

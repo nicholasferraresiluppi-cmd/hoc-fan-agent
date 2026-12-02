@@ -40,7 +40,7 @@ export async function POST(request) {
   const body = await request.json().catch(() => null);
   if (!body?.kind || !body?.from) return bad("dati mancanti");
   try {
-    const done = await replaceValue(body.kind, body.from, body.to || "", { by: az.userId });
+    const done = await replaceValue(body.kind, body.from, body.to || "", { by: az.userId, owner: az.owner });
     await audit(az.userId, "valore sostituito nelle righe", { kind: body.kind, n: done.lines });
     return Response.json({ ok: true, done }, { headers: NS });
   } catch (e) {

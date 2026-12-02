@@ -13,6 +13,7 @@ import { kv } from "@vercel/kv";
 import { randomBytes } from "node:crypto";
 import { sealJson, openJson } from "@/lib/compensi-crypto";
 import { isMonthId, cloneForNextMonth, sanitizeLine, sanitizeRevenues, personKey, toNumber } from "@/lib/compensi-core";
+import { sanitizeOverrides } from "@/lib/collab-core";
 
 // ACCOUNTING_KV_PREFIX: il KV è lo stesso tra produzione e sviluppo locale → in locale si usa
 // un prefisso diverso ("acct-dev") e una chiave diversa, così una prova non tocca i dati veri.
@@ -56,6 +57,27 @@ export async function saveMonth(m, input, { by, expectRev = null } = {}) {
     createdAt: cur?.createdAt || Date.now(),
     updatedAt: Date.now(),
     updatedBy: by || null,
+  };
+  await kv.set(K.month(m), sealJson(doc, K.month(m)));
+  await kv.sadd(K.months, m);
+  return doc;
+}
+
+/**
+ * Mese dei compensi fatto di collaborazioni (02/12/2026, collab-core.js): si salvano solo le cose
+ * di quel mese per collaborazione (pagato, extra, nota). Le righe le dà l'elenco degli accordi.
+ */
+export async function saveCollabMonth(m, overrides, { by, expectRev = null } = {}) {
+  if (!isMonthId(m)) throw new Error("mese non valido");
+  const cur = await getMonth(m);
+  if (cur && expectRev !== null && Number(expectRev) !== Number(cur.rev || 0)) {
+    throw new ConflictError("Qualcun altro ha salvato questo mese nel frattempo: ricarica la pagina.");
+  }
+  const doc = {
+    month: m, rev: (cur?.rev || 0) + 1, mode: "collaborazioni",
+    overrides: sanitizeOverrides(overrides),
+    previousLines: cur?.previousLines || (cur?.mode !== "collaborazioni" ? cur?.lines || null : null), // righe prima del passaggio, tenute per memoria
+    createdAt: cur?.createdAt || Date.now(), updatedAt: Date.now(), updatedBy: by || null,
   };
   await kv.set(K.month(m), sealJson(doc, K.month(m)));
   await kv.sadd(K.months, m);

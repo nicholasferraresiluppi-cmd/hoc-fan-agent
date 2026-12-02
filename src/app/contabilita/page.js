@@ -19,7 +19,10 @@ import { Plus, Loader2, Lock, Trash2, Check } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { Modal } from "@/components/cp-style";
 import { PageHead, FilterChip, Notice, DataTable, SectionTitle, Metric, card, Tabs } from "@/components/ds";
-import { computeMonth, monthLabel, nextMonthId, personKey, normalizeTiers, namesMatch } from "@/lib/compensi-core";
+import { computeMonth, monthLabel, nextMonthId, prevMonthId, personKey, normalizeTiers, namesMatch } from "@/lib/compensi-core";
+import { collabMonth, applyCollabEdit, endCollab, isCollabMonth } from "@/lib/collab-core";
+import { activeIn } from "@/lib/split-core";
+import { parseDealText, describeTiers } from "@/lib/creator-deals-core";
 import { confirmDialog, alertDialog } from "@/components/AppDialogs";
 import { entryIsAbout } from "@/lib/acct-changes-core";
 import { LIST_KINDS, SEP, lineValues, outOfList, usage, sameName } from "@/lib/acct-lists-core";
@@ -71,6 +74,95 @@ function ChipPicker({ options, value, onChange, multi = false, manageHint }) {
         {extra.map((v) => <FilterChip key={`x-${v}`} label={`${v} · fuori elenco`} active onClick={() => toggle(v)} />)}
       </div>
       {manageHint && <div style={{ fontSize: 11.5, color: CP.textMuted, marginTop: 4 }}>{manageHint}</div>}
+    </div>
+  );
+}
+
+// ── Collaborazione (02/12/2026): l'accordo vale da un mese in poi finché non finisce ──
+const newDealId = () => `s_${Math.random().toString(16).slice(2, 14)}`;
+const numOrNull = (v) => (v === "" || v === null || v === undefined ? null : Number(String(v).replace(",", ".")));
+function CollabEditor({ line, isNew, month, teams, lists, owner, override, onSaveDeal, onEnd, onSaveOverride, onClose }) {
+  const [d, setD] = useState(() => ({ alloc: "uguale", minCur: "EUR", teamIds: [], person: "", mansione: "", squadra: "", role: "", ...(line?.deal || {}), ...(isNew ? { squadra: line?.team || "" } : {}) }));
+  const [o, setO] = useState(() => ({ paid: false, extras: [], note: "", ...(override || {}) }));
+  const set = (k, v) => setD((x) => ({ ...x, [k]: v }));
+  const parsed = useMemo(() => (d.pctText?.trim() ? parseDealText(d.pctText) : { tiers: [], warnings: [] }), [d.pctText]);
+  const ro = !owner;
+  const dis = ro ? { disabled: true } : {};
+  const save = () => {
+    const deal = { ...d, fixedEur: numOrNull(d.fixedEur), min: numOrNull(d.min), capUsd: numOrNull(d.capUsd), tiers: parsed.tiers };
+    onSaveDeal(deal, o);
+  };
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      {ro && <Notice>Gli accordi li cambia il titolare. Qui puoi segnare pagato, extra e nota di {monthLabel(month)}.</Notice>}
+      {!isNew && line?.calc && (
+        <div style={{ ...card, padding: "10px 12px", fontSize: 13, color: CP.textSecondary }}>
+          <b style={{ fontWeight: 500, color: CP.textPrimary }}>{monthLabel(month)}: {eur(line.calc.baseEur)}</b> · {line.calc.detail.how}
+          <div style={{ fontSize: 12, color: CP.textMuted, marginTop: 2 }}>Collaborazione attiva {d.from ? `da ${monthLabel(d.from)}` : "da sempre"}{d.to ? ` fino a ${monthLabel(d.to)}` : ", finché non la chiudi"}.</div>
+        </div>
+      )}
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(200px, 1fr))", gap: 10 }}>
+        <Field label="Persona"><input style={input} value={d.person || ""} onChange={(e) => set("person", e.target.value)} {...dis} /></Field>
+        <Field label="Dettaglio dell'accordo (facoltativo)"><input style={input} placeholder="es. fase 1, Formazione Erika" value={d.role || ""} onChange={(e) => set("role", e.target.value)} {...dis} /></Field>
+      </div>
+      <Field label="Mansione"><ChipPicker options={lists?.roles || []} value={d.mansione} onChange={(v) => !ro && set("mansione", v)} /></Field>
+      <Field label="Squadra"><ChipPicker options={lists?.squads || []} value={d.squadra} onChange={(v) => !ro && set("squadra", v)} manageHint="Manca una squadra o una mansione? Si aggiunge in «Squadre e mansioni»." /></Field>
+      <div>
+        <span style={lbl}>Su chi lavora (la percentuale si calcola sul venduto di questi team)</span>
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+          {teams.map((t) => { const on = (d.teamIds || []).includes(t.id); return <FilterChip key={t.id} label={t.name} active={on} onClick={() => !ro && set("teamIds", on ? d.teamIds.filter((i) => i !== t.id) : [...(d.teamIds || []), t.id])} />; })}
+        </div>
+        {(d.teamIds || []).length > 1 && (
+          <div style={{ display: "flex", gap: 6, marginTop: 8, alignItems: "center", flexWrap: "wrap" }}>
+            <span style={{ fontSize: 12, color: CP.textMuted }}>Il costo si divide</span>
+            <FilterChip label="in parti uguali" active={d.alloc !== "revenue"} onClick={() => !ro && set("alloc", "uguale")} />
+            <FilterChip label="in proporzione al venduto" active={d.alloc === "revenue"} onClick={() => !ro && set("alloc", "revenue")} />
+          </div>
+        )}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(160px, 1fr))", gap: 10 }}>
+        <Field label="Fisso al mese (€)"><input style={input} inputMode="decimal" value={d.fixedEur ?? ""} onChange={(e) => set("fixedEur", e.target.value)} {...dis} /></Field>
+        <Field label="Minimo garantito">
+          <div style={{ display: "flex", gap: 6 }}>
+            <input style={input} inputMode="decimal" value={d.min ?? ""} onChange={(e) => set("min", e.target.value)} {...dis} />
+            <select style={{ ...input, width: 70 }} value={d.minCur} onChange={(e) => set("minCur", e.target.value)} {...dis}><option value="EUR">€</option><option value="USD">$</option></select>
+          </div>
+        </Field>
+        <Field label="Tetto venduto ($, facoltativo)"><input style={input} inputMode="decimal" value={d.capUsd ?? ""} onChange={(e) => set("capUsd", e.target.value)} {...dis} /></Field>
+      </div>
+      <Field label="Percentuale sul venduto (es. «15% flat», «2% > 80k; 2,5% > 100k»)"><input style={input} value={d.pctText || ""} onChange={(e) => set("pctText", e.target.value)} {...dis} /></Field>
+      <div style={{ fontSize: 12, color: CP.textMuted }}>
+        {parsed.tiers.length ? `Letto: ${describeTiers(parsed.tiers)}. ` : ""}Con un minimo vale il più alto tra minimo e percentuale; il fisso si somma sempre.
+        {!isNew && " Se cambi fisso, minimo, percentuale o team, il nuovo accordo vale da questo mese in poi: i mesi prima restano com'erano."}
+      </div>
+      {parsed.warnings.map((w) => <Notice key={w} danger>{w}</Notice>)}
+      <div style={{ borderTop: `1px solid ${CP.border}`, paddingTop: 12, display: "grid", gap: 10 }}>
+        <div style={{ fontSize: 14, fontWeight: 500, color: CP.textPrimary }}>Solo {monthLabel(month)}</div>
+        <div style={{ display: "grid", gap: 6 }}>
+          {(o.extras || []).map((x, i) => (
+            <div key={i} style={{ display: "flex", gap: 6 }}>
+              <input style={input} placeholder="Extra (bonus, rimborso…)" value={x.label} onChange={(e) => setO((y) => ({ ...y, extras: y.extras.map((z, j) => (j === i ? { ...z, label: e.target.value } : z)) }))} />
+              <input style={{ ...input, width: 120 }} inputMode="decimal" placeholder="€" value={x.eur ?? ""} onChange={(e) => setO((y) => ({ ...y, extras: y.extras.map((z, j) => (j === i ? { ...z, eur: e.target.value } : z)) }))} />
+              <button style={btn()} onClick={() => setO((y) => ({ ...y, extras: y.extras.filter((_, j) => j !== i) }))} aria-label="Togli extra"><Trash2 size={14} /></button>
+            </div>
+          ))}
+          <div><button style={btn()} onClick={() => setO((y) => ({ ...y, extras: [...(y.extras || []), { label: "", eur: "" }] }))}><Plus size={14} />Extra del mese</button></div>
+        </div>
+        <Field label="Nota del mese"><textarea style={{ ...input, minHeight: 44 }} value={o.note || ""} onChange={(e) => setO((y) => ({ ...y, note: e.target.value }))} /></Field>
+        <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14, color: CP.textPrimary }}><input type="checkbox" checked={Boolean(o.paid)} onChange={(e) => setO((y) => ({ ...y, paid: e.target.checked }))} />Pagato</label>
+      </div>
+      <div style={{ display: "flex", gap: 8, justifyContent: "space-between", flexWrap: "wrap" }}>
+        {!isNew && owner ? (
+          <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+            <button style={{ ...btn(), color: CP.accentRed }} onClick={() => onEnd(month)}>Finisce con {monthLabel(month)}</button>
+            <button style={{ ...btn(), color: CP.accentRed }} onClick={() => onEnd(prevMonthId(month))}>Già finita a {monthLabel(prevMonthId(month))}</button>
+          </div>
+        ) : <span />}
+        <div style={{ display: "flex", gap: 8 }}>
+          <button style={btn()} onClick={onClose}>Annulla</button>
+          <button style={btn(true)} disabled={!String(d.person || "").trim()} onClick={ro ? () => onSaveOverride(o) : save}>Fatto</button>
+        </div>
+      </div>
     </div>
   );
 }
@@ -272,7 +364,9 @@ export default function ContabilitaPage() {
     setDraft(md.doc); setDirty(false); setSaveErr(null);
   }, [md]); // eslint-disable-line react-hooks/exhaustive-deps
 
-  const calc = useMemo(() => (draft ? computeMonth(draft) : null), [draft]);
+  const collab = md?.mode === "collaborazioni";
+  // dal 2026-11 il mese = collaborazioni attive (accordi) + pagato/extra/nota del mese; prima = righe salvate
+  const calc = useMemo(() => (draft ? (collab ? collabMonth(md.config, md.splitMonth, draft.overrides || {}, draft.month || month) : computeMonth(draft)) : null), [draft, collab, md, month]);
   const teams = useMemo(() => (calc ? calc.byTeam.map((t) => t.team) : []), [calc]);
   const { data: crm } = useSWR(tab === "crm" && home ? "/api/contabilita/crm" : null, fetcher, { revalidateOnFocus: false });
   const { data: log, mutate: mutateLog } = useSWR(home ? "/api/contabilita/modifiche" : null, fetcher, { revalidateOnFocus: false });
@@ -312,6 +406,12 @@ export default function ContabilitaPage() {
     if (dirty && !(await confirmDialog("Ci sono modifiche non salvate in questo mese. Continuare?"))) return;
     const latest = months[0];
     const target = latest ? nextMonthId(latest) : thisMonth();
+    if (isCollabMonth(target)) {
+      // il mese nasce dalle collaborazioni attive: si crea il mese nel Conto dello split (venduto e cambio si prendono lì)
+      if (!(await confirmDialog(`Aprire ${monthLabel(target)}? Ci saranno tutte le collaborazioni attive; venduto e cambio si prendono nel Conto dello split.`))) return;
+      try { await send(`/api/contabilita/split/mese?m=${target}`, "POST", {}); await mutateHome(); setMonth(target); } catch (e) { alertDialog(e.message); }
+      return;
+    }
     if (!(await confirmDialog(`Creare ${monthLabel(target)}${latest ? ` copiando ${monthLabel(latest)} (righe e regole; pagato, extra, revenue e cambio da rifare)` : ""}?`))) return;
     try { await send(`/api/contabilita/mese?m=${target}`, "POST", { from: latest || null }); await mutateHome(); setMonth(target); } catch (e) { alertDialog(e.message); }
   };
@@ -319,7 +419,31 @@ export default function ContabilitaPage() {
     setFxBusy(true);
     try { const r = await fetcher(`/api/contabilita/tasso?m=${month}`); update((d) => ({ ...d, fx: { rate: r.rate, source: r.source } })); } catch (e) { alertDialog(e.message); } finally { setFxBusy(false); }
   };
-  const setPaidPerson = (key, paid) => update((d) => ({ ...d, lines: d.lines.map((l) => (personKey(l.person) === key ? { ...l, paid } : l)) }));
+  const setPaidPerson = (key, paid) => update((d) => (collab
+    ? { ...d, overrides: Object.fromEntries([...Object.entries(d.overrides || {}), ...calc.lines.filter((l) => personKey(l.person) === key).map((l) => [l.dealId, { ...(d.overrides?.[l.dealId] || {}), paid }])]) }
+    : { ...d, lines: d.lines.map((l) => (personKey(l.person) === key ? { ...l, paid } : l)) }));
+  // collaborazioni: l'accordo si salva subito negli accordi (registro), il resto del mese nella bozza
+  const saveCollab = async (deal, ov, line) => {
+    const cfg = md.config;
+    const isNewDeal = !line?.deal;
+    const people = applyCollabEdit(cfg.people, isNewDeal ? { ...deal, id: null } : deal, month, newDealId);
+    const changed = JSON.stringify(people) !== JSON.stringify(cfg.people);
+    if (changed) {
+      const split = people.length > cfg.people.length && !isNewDeal;
+      if (split && !(await confirmDialog({ title: "Nuovo accordo da " + monthLabel(month), message: `Fino a ${monthLabel(prevMonthId(month))} resta l'accordo di prima; da ${monthLabel(month)} vale il nuovo. Tutto nel registro modifiche.`, ok: "Va bene" }))) return;
+      try { await send("/api/contabilita/split", "PUT", { config: { teams: cfg.teams, people }, rev: cfg.rev ?? null }); } catch (e) { alertDialog(e.message); return; }
+    }
+    const id = isNewDeal ? people.at(-1).id : (people.find((x) => x.person === deal.person && x.from === month && x.id !== deal.id)?.id || deal.id);
+    update((d) => ({ ...d, overrides: { ...(d.overrides || {}), [id]: { paid: Boolean(ov.paid), extras: ov.extras || [], note: ov.note || "" } } }));
+    setEditing(null);
+    if (changed) { await mutateMonth(); mutateLog(); }
+  };
+  const endCollabAt = async (line, lastMonth) => {
+    if (!(await confirmDialog({ title: `Chiudere la collaborazione di ${line.person}?`, message: `Conta fino a ${monthLabel(lastMonth)}; da ${monthLabel(nextMonthId(lastMonth))} non compare più. Resta nello storico e nel registro.`, ok: "Chiudi", danger: true }))) return;
+    try { await send("/api/contabilita/split", "PUT", { config: { teams: md.config.teams, people: endCollab(md.config.people, line.dealId, lastMonth) }, rev: md.config.rev ?? null }); } catch (e) { alertDialog(e.message); return; }
+    setEditing(null); await mutateMonth(); mutateLog();
+  };
+  const saveOverrideOnly = (line, ov) => { update((d) => ({ ...d, overrides: { ...(d.overrides || {}), [line.dealId]: { paid: Boolean(ov.paid), extras: ov.extras || [], note: ov.note || "" } } })); setEditing(null); };
   const saveLine = (l, isNew) => { update((d) => ({ ...d, lines: isNew ? [...d.lines, { ...l, id: l.id || `l_${Math.random().toString(16).slice(2, 14)}` }] : d.lines.map((x) => (x.id === l.id ? l : x)) })); setEditing(null); };
   const delLine = async (id) => { if (!(await confirmDialog({ title: "Eliminare questa riga?", ok: "Elimina", danger: true }))) return; update((d) => ({ ...d, lines: d.lines.filter((x) => x.id !== id) })); setEditing(null); };
   const rename = async (from, to) => {
@@ -362,10 +486,14 @@ export default function ContabilitaPage() {
           <div style={{ ...card, padding: 14 }}><Metric label="Da pagare" value={eur(calc.totals.toPayEur)} /></div>
           <div style={{ ...card, padding: 14 }}><Metric label="Già pagato" value={eur(calc.totals.paidEur)} /></div>
           <div style={{ ...card, padding: 14 }}><Metric label="Persone" value={calc.totals.people} note={`${calc.totals.lines} righe`} /></div>
-          <div style={{ ...card, padding: 14 }}><Metric label="Cambio $→€" value={draft.fx?.rate ? Number(String(draft.fx.rate).replace(",", ".")).toLocaleString("it-IT", { maximumFractionDigits: 4 }) : "manca"} note={draft.fx?.source || ""} attn={!draft.fx?.rate && draft.lines.some((l) => l.method === "gamification")} /></div>
+          <div style={{ ...card, padding: 14 }}>{collab
+            ? <Metric label="Cambio $→€" value={calc.fx ? calc.fx.toLocaleString("it-IT", { maximumFractionDigits: 4 }) : "manca"} note={md.splitMonth?.fx?.source || "dal Conto dello split"} attn={!calc.fx} />
+            : <Metric label="Cambio $→€" value={draft.fx?.rate ? Number(String(draft.fx.rate).replace(",", ".")).toLocaleString("it-IT", { maximumFractionDigits: 4 }) : "manca"} note={draft.fx?.source || ""} attn={!draft.fx?.rate && draft.lines.some((l) => l.method === "gamification")} />}</div>
         </div>
         {calc.totals.problems > 0 && <Notice danger>{calc.totals.problems} righe in gamification non si possono calcolare per intero (manca il cambio o la revenue di un progetto): per ora vale il minimo garantito. Vedi «Revenue e cambio».</Notice>}
-        {draft.importedFrom && <Notice>Importato da {draft.importedFrom}. Le righe sono quelle del foglio così com'erano; le regole di gamification trovate nel foglio «Calcolo» sono allegate alle righe dei sales manager come proposta da confermare.</Notice>}
+        {collab && <Notice>Da novembre il mese si costruisce da solo: ci sono tutte le collaborazioni attive, con l&apos;importo dell&apos;accordo. Una persona resta ogni mese finché non chiudi la collaborazione; se cambia l&apos;accordo, il nuovo vale da quel mese in poi. Qui segni solo pagato, extra e note del mese. Venduto e cambio arrivano dal <a href="/contabilita/split" style={{ color: CP.accentSoftText }}>Conto dello split</a>.{!md.splitMonth && " Questo mese non c'è ancora nel Conto dello split: valgono fissi e minimi."}</Notice>}
+        {!collab && md?.convertible && <Notice>{monthLabel(month)} è ancora una copia del mese prima. {home.owner ? <button style={{ ...btn(true), padding: "4px 10px", fontSize: 12, marginLeft: 6 }} onClick={async () => { if (dirty) { alertDialog("Prima salva le modifiche."); return; } if (!(await confirmDialog({ title: `Passare ${monthLabel(month)} all'elenco delle collaborazioni?`, message: "Le righe copiate lasciano il posto alle collaborazioni attive negli accordi. Le righe di prima restano salvate nel mese.", ok: "Passa" }))) return; try { await send(`/api/contabilita/mese?m=${month}`, "POST", { action: "collaborazioni" }); await mutateMonth(); mutateLog(); } catch (e) { alertDialog(e.message); } }}>Passa all&apos;elenco delle collaborazioni</button> : "Il titolare può passarlo all'elenco delle collaborazioni."}</Notice>}
+        {!collab && draft.importedFrom && <Notice>Importato da {draft.importedFrom}. Le righe sono quelle del foglio così com'erano; le regole di gamification trovate nel foglio «Calcolo» sono allegate alle righe dei sales manager come proposta da confermare.</Notice>}
 
         <Tabs items={tabs} value={tab} onChange={setTab}
           aside={(tab === "persone" || tab === "squadre" || tab === "registro") ? <input style={{ ...input, maxWidth: 240 }} placeholder="Cerca persona, squadra, mansione" value={q} onChange={(e) => setQ(e.target.value)} /> : null} />
@@ -400,7 +528,7 @@ export default function ContabilitaPage() {
                   <SectionTitle aside={eur(t.totalEur)}>{t.team}</SectionTitle>
                   <DataTable
                     minWidth={760}
-                    onRowClick={(l) => setEditing({ line: draft.lines.find((x) => x.id === l.id), isNew: false })}
+                    onRowClick={(l) => setEditing({ line: collab ? l : draft.lines.find((x) => x.id === l.id), isNew: false })}
                     rows={rows}
                     columns={[
                       { key: "mansione", label: "Mansione" },
@@ -413,15 +541,27 @@ export default function ContabilitaPage() {
                       { key: "note", label: "", render: (l) => (l.ruleDraft && l.method === "fisso" ? <span style={{ fontSize: 12, color: CP.accentSoftText }}>regola da confermare</span> : l.note ? <span style={{ fontSize: 12, color: CP.textMuted }}>{l.note}</span> : null) },
                     ]}
                   />
-                  <button style={{ ...btn(), marginTop: 8 }} onClick={() => setEditing({ line: blankLine(t.team), isNew: true })}><Plus size={14} />Riga in {t.team}</button>
+                  <button style={{ ...btn(), marginTop: 8 }} onClick={() => setEditing({ line: blankLine(t.team), isNew: true })}><Plus size={14} />{collab ? `Collaborazione in ${t.team}` : `Riga in ${t.team}`}</button>
                 </section>
               );
             })}
-            <div><button style={btn()} onClick={() => setEditing({ line: blankLine(""), isNew: true })}><Plus size={14} />Nuova squadra / riga</button></div>
+            <div><button style={btn()} onClick={() => setEditing({ line: blankLine(""), isNew: true })}><Plus size={14} />{collab ? "Nuova collaborazione" : "Nuova squadra / riga"}</button></div>
           </div>
         )}
 
-        {tab === "revenue" && (
+        {tab === "revenue" && collab && (
+          <section style={{ ...card, padding: 16 }}>
+            <SectionTitle aside={<a href="/contabilita/split" style={{ color: CP.accentSoftText }}>si aggiornano nel Conto dello split</a>}>Venduto e cambio di {monthLabel(month)}</SectionTitle>
+            <div style={{ fontSize: 13, color: CP.textSecondary, marginBottom: 8 }}>Cambio: {calc.fx ? `1 $ = ${calc.fx.toLocaleString("it-IT", { maximumFractionDigits: 4 })} €` : "manca"}{md.splitMonth?.fx?.source ? ` · ${md.splitMonth.fx.source}` : ""}</div>
+            {(md.config.teams || []).filter((t) => activeIn(t, month)).map((t) => (
+              <div key={t.id} style={{ display: "flex", gap: 8, padding: "5px 0", borderTop: `1px solid ${CP.borderSoft}`, fontSize: 14 }}>
+                <span style={{ flex: 1, color: CP.textPrimary }}>{t.name}</span>
+                <span style={{ color: CP.textSecondary }}>{md.splitMonth?.teams?.[t.id]?.revenueUsd != null ? `${Number(md.splitMonth.teams[t.id].revenueUsd).toLocaleString("it-IT", { maximumFractionDigits: 0 })} $` : "—"}</span>
+              </div>
+            ))}
+          </section>
+        )}
+        {tab === "revenue" && !collab && (
           <div style={{ display: "grid", gap: 14 }}>
             <section style={{ ...card, padding: 16 }}>
               <SectionTitle aside="vale per tutte le righe in gamification del mese">Cambio dollaro → euro</SectionTitle>
@@ -452,10 +592,10 @@ export default function ContabilitaPage() {
         )}
 
         {tab === "crm" && (
-          <CrmCross crm={crm} lines={draft.lines} onRename={rename} />
+          <CrmCross crm={crm} lines={calc.lines} onRename={rename} />
         )}
 
-        {tab === "elenchi" && <ListsPanel lists={lists} lines={draft.lines} dirty={dirty} onSaved={() => { mutateLists(); mutateLog(); }} onReplaced={async () => { await mutateMonth(); mutateLog(); }} />}
+        {tab === "elenchi" && <ListsPanel lists={lists} lines={calc.lines} collab={collab} dirty={dirty} onSaved={() => { mutateLists(); mutateLog(); }} onReplaced={async () => { await mutateMonth(); mutateLog(); }} />}
         {tab === "registro" && (
           <div style={{ display: "grid", gap: 12 }}>
             <ChangeCheck check={log?.check} total={log?.total || 0} />
@@ -468,8 +608,12 @@ export default function ContabilitaPage() {
         {tab === "accessi" && home.owner && <AccessPanel />}
       </>)}
 
-      <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title={editing?.isNew ? "Nuova riga" : "Modifica riga"} maxWidth={720}>
-        {editing && <LineEditor line={editing.line} revenues={draft?.revenues || []} lists={lists} onClose={() => setEditing(null)} onSave={(l) => saveLine(l, editing.isNew)} onDelete={editing.isNew ? null : () => delLine(editing.line.id)} />}
+      <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title={collab ? (editing?.isNew ? "Nuova collaborazione" : `Collaborazione · ${editing?.line?.person || ""}`) : editing?.isNew ? "Nuova riga" : "Modifica riga"} maxWidth={760}>
+        {editing && collab && <CollabEditor line={editing.isNew ? { team: editing.line.team } : editing.line} isNew={editing.isNew} month={month} owner={home.owner}
+          teams={(md.config.teams || []).filter((t) => activeIn(t, month))} lists={lists} override={editing.isNew ? null : draft.overrides?.[editing.line.dealId]}
+          onSaveDeal={(deal, ov) => saveCollab(deal, ov, editing.isNew ? null : editing.line)} onEnd={(last) => endCollabAt(editing.line, last)}
+          onSaveOverride={(ov) => saveOverrideOnly(editing.line, ov)} onClose={() => setEditing(null)} />}
+        {editing && !collab && <LineEditor line={editing.line} revenues={draft?.revenues || []} lists={lists} onClose={() => setEditing(null)} onSave={(l) => saveLine(l, editing.isNew)} onDelete={editing.isNew ? null : () => delLine(editing.line.id)} />}
         {editing && !editing.isNew && editing.line.person && (
           <details style={{ marginTop: 14 }}>
             <summary style={{ cursor: "pointer", fontSize: 13, color: CP.textSecondary }}>Modifiche a {editing.line.person} ({historyOf(editing.line.person).length})</summary>
@@ -525,7 +669,7 @@ function ChangeCheck({ check, total }) {
 }
 
 // ── Squadre e mansioni: lo spazio dove si decidono gli elenchi ──
-function ListsPanel({ lists, lines, dirty, onSaved, onReplaced }) {
+function ListsPanel({ lists, lines, collab, dirty, onSaved, onReplaced }) {
   const [draft, setDraft] = useState(null);
   const [adding, setAdding] = useState({});
   const [busy, setBusy] = useState(false);
@@ -546,13 +690,14 @@ function ListsPanel({ lists, lines, dirty, onSaved, onReplaced }) {
   };
   return (
     <div style={{ display: "grid", gap: 12 }}>
+      {collab && <Notice>«Su chi lavora» da novembre sono i team del Conto dello split: si aggiungono lì, in «Team e accordi».</Notice>}
       {lists.seeded && <Notice>Questa è una proposta: le mansioni e le creator vengono dal CRM, le squadre da quelle già usate, con i nomi sistemati. Togli o aggiungi quello che vuoi e premi «Salva gli elenchi»: da lì in poi nelle righe si sceglie solo da qui.</Notice>}
       {err && <Notice danger>{err}</Notice>}
       <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
         {changed && <button style={btn(true)} onClick={save} disabled={busy}>{busy ? <Loader2 size={14} /> : <Check size={14} />}Salva gli elenchi</button>}
       </div>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: 12, alignItems: "start" }}>
-        {Object.entries(LIST_KINDS).map(([kind, k]) => {
+        {Object.entries(LIST_KINDS).filter(([kind]) => !(collab && kind === "projects")).map(([kind, k]) => {
           const items = draft[kind];
           const out = outOfList(lines, { [kind]: items }, kind);
           const add = () => { const v = String(adding[kind] || "").trim(); if (!v || items.some((x) => sameName(x, v))) return; setDraft((d) => ({ ...d, [kind]: [...d[kind], v] })); setAdding((a) => ({ ...a, [kind]: "" })); };

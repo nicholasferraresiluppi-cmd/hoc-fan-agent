@@ -54,7 +54,9 @@ export function sanitizePerson(x, newId) {
   return {
     id: okId(x?.id) ? x.id : newId(),
     person: str(x?.person, 120),
-    role: str(x?.role, 120),
+    role: str(x?.role, 120),               // dettaglio libero dell'accordo (es. «fase 1», «Formazione Erika»)
+    mansione: str(x?.mansione, 120),       // 02/12/2026: dall'elenco delle mansioni (compensi = stesse collaborazioni)
+    squadra: str(x?.squadra, 120),         // 02/12/2026: dall'elenco delle squadre
     teamIds: (Array.isArray(x?.teamIds) ? x.teamIds : []).filter(okId).slice(0, 20),
     alloc: x?.alloc === "revenue" ? "revenue" : "uguale",
     fixedEur: optNum(x?.fixedEur),

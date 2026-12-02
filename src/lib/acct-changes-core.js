@@ -117,7 +117,7 @@ export function diffSplitConfig(prev, next) {
     ["Sales manager", (t) => txt(t.manager)], ["Da", (t) => mon(t.from)], ["Fino a", (t) => mon(t.to)], ["Nota", (t) => txt(t.note)],
   ];
   const PERSON_SPEC = [
-    ["Persona", (x) => txt(x.person)], ["Ruolo", (x) => txt(x.role)],
+    ["Persona", (x) => txt(x.person)], ["Ruolo", (x) => txt(x.role)], ["Mansione", (x) => txt(x.mansione)], ["Squadra", (x) => txt(x.squadra)],
     ["Team", (x) => txt((x.teamIds || []).map((i) => teamName.get(i) || "?").join(" + "))],
     ["Divisione tra i team", (x) => ((x.teamIds || []).length > 1 ? (x.alloc === "revenue" ? "per venduto" : "in parti uguali") : "—")],
     ["Fisso", (x) => eurF(x.fixedEur)], ["Percentuale", (x) => txt(x.pctText)],
@@ -176,4 +176,19 @@ export function entryIsAbout(e, key) {
   if (!key) return false;
   if (e.personKey === key) return true;
   return (e.changes || []).some((c) => c.label === "Persona" && (personKey(c.from) === key || personKey(c.to) === key));
+}
+
+/** Compensi a collaborazioni: cambi del mese (pagato, extra, nota) per collaborazione. */
+export function diffCollabOverrides(prev, next, m, people) {
+  const ref = monthLabel(m);
+  const byId = new Map((people || []).map((x) => [x.id, x]));
+  const SPEC = [["Pagato", (o) => yes(o.paid)], ["Extra", (o) => txt((o.extras || []).map((x) => `${x.label || "extra"} ${eurF(x.eur)}`).join("; "))], ["Nota", (o) => txt(o.note)]];
+  const out = [];
+  for (const id of new Set([...Object.keys(prev || {}), ...Object.keys(next || {})])) {
+    const ch = diffFields(prev?.[id] || {}, next?.[id] || {}, SPEC);
+    if (!ch.length) continue;
+    const d = byId.get(id) || {};
+    out.push({ area: "Compensi team", ref, person: d.person || "", personKey: personKey(d.person || ""), kind: "modificata", what: [d.mansione || d.role, d.squadra].filter(Boolean).join(" · ") || "collaborazione", changes: ch });
+  }
+  return out;
 }

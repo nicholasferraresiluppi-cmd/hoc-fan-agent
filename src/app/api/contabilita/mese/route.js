@@ -7,10 +7,12 @@
  * I calcoli si rifanno nel browser con compensi-core (stessa funzione, niente drift).
  */
 import { requireAccounting, audit } from "@/lib/compensi-access";
-import { getMonth, saveMonth, createMonthFrom, deleteMonth, getPayees, maskIban, ConflictError } from "@/lib/compensi";
+import { getMonth, saveMonth, saveCollabMonth, createMonthFrom, deleteMonth, getPayees, maskIban, ConflictError } from "@/lib/compensi";
+import { getSplitConfig, getSplitMonth } from "@/lib/split";
+import { isCollabMonth } from "@/lib/collab-core";
 import { isMonthId, monthLabel } from "@/lib/compensi-core";
 import { logChanges } from "@/lib/acct-changes";
-import { diffCompensiMonth, eventEntry } from "@/lib/acct-changes-core";
+import { diffCompensiMonth, diffCollabOverrides, eventEntry } from "@/lib/acct-changes-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -35,9 +37,20 @@ export async function GET(request) {
   const m = new URL(request.url).searchParams.get("m");
   if (!isMonthId(m)) return bad("mese non valido");
   const doc = await getMonth(m);
+  if (isCollabMonth(m) && doc?.mode !== "collaborazioni" && !doc?.lines) {
+    // mese a collaborazioni: le righe le danno gli accordi; qui solo pagato/extra/nota del mese
+    const [config, splitMonth, payees] = await Promise.all([getSplitConfig(), getSplitMonth(m), getPayees()]);
+    await audit(az.userId, "mese aperto", { month: m });
+    return Response.json({ mode: "collaborazioni", doc: doc || { month: m, rev: 0, mode: "collaborazioni", overrides: {} }, config, splitMonth, payees: maskedPayees(payees) }, { headers: NS });
+  }
+  if (doc?.mode === "collaborazioni") {
+    const [config, splitMonth, payees] = await Promise.all([getSplitConfig(), getSplitMonth(m), getPayees()]);
+    await audit(az.userId, "mese aperto", { month: m });
+    return Response.json({ mode: "collaborazioni", doc, config, splitMonth, payees: maskedPayees(payees) }, { headers: NS });
+  }
   if (!doc) return bad("mese non trovato", 404);
   await audit(az.userId, "mese aperto", { month: m });
-  return Response.json({ doc, payees: maskedPayees(await getPayees()) }, { headers: NS });
+  return Response.json({ doc, payees: maskedPayees(await getPayees()), convertible: isCollabMonth(m) }, { headers: NS });
 }
 
 export async function PUT(request) {
@@ -49,6 +62,12 @@ export async function PUT(request) {
   if (!body?.doc) return bad("dati mancanti");
   try {
     const prev = await getMonth(m);
+    if (body.doc.mode === "collaborazioni") {
+      const doc = await saveCollabMonth(m, body.doc.overrides, { by: az.userId, expectRev: body.rev ?? null });
+      await audit(az.userId, "mese salvato", { month: m, rev: doc.rev });
+      await logChanges(diffCollabOverrides(prev?.mode === "collaborazioni" ? prev.overrides : {}, doc.overrides, m, (await getSplitConfig()).people), az.userId);
+      return Response.json({ doc }, { headers: NS });
+    }
     const doc = await saveMonth(m, body.doc, { by: az.userId, expectRev: body.rev ?? null });
     await audit(az.userId, "mese salvato", { month: m, rev: doc.rev, lines: doc.lines.length });
     await logChanges(diffCompensiMonth(prev, doc), az.userId);
@@ -65,6 +84,17 @@ export async function POST(request) {
   const m = new URL(request.url).searchParams.get("m");
   if (!isMonthId(m)) return bad("mese non valido");
   const body = await request.json().catch(() => ({}));
+  if (body?.action === "collaborazioni") {
+    // passaggio di un mese a righe al modello a collaborazioni (solo titolare)
+    if (!az.owner) return bad("Solo il titolare può fare il passaggio.", 403);
+    if (!isCollabMonth(m)) return bad("Questo mese resta a righe.");
+    const prev = await getMonth(m);
+    if (prev?.mode === "collaborazioni") return bad("Il mese è già a collaborazioni.");
+    const doc = await saveCollabMonth(m, {}, { by: az.userId });
+    await audit(az.userId, "mese passato a collaborazioni", { month: m });
+    await logChanges([eventEntry("Compensi team", monthLabel(m), `Passato all'elenco delle collaborazioni (prima ${prev?.lines?.length || 0} righe copiate)`)], az.userId);
+    return Response.json({ doc }, { headers: NS });
+  }
   const from = isMonthId(body?.from) ? body.from : null;
   try {
     const doc = await createMonthFrom(m, from, { by: az.userId });
