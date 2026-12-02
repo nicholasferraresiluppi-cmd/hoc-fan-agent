@@ -478,7 +478,12 @@ export default function QuadroPage() {
           <div>
             <div style={{ fontSize: 13, color: CP.textSecondary }}>Spese di {monthLabel(qm?.month || today.slice(0, 7))}</div>
             <div style={{ fontSize: 32, fontWeight: 500, fontVariantNumeric: "tabular-nums", color: CP.textPrimary }}>{eur(expMonth.totalEur)}</div>
-            <div style={muted}>{expMonth.lines.length} spese su questo mese · {expMonth.toConfirm} da confermare · {items.length} in tutto nel registro</div>
+            {(() => {
+              const curM = qm?.month || today.slice(0, 7);
+              const n = items.filter((x) => (x.cadence === "una_tantum" ? !x.from || x.from === curM : activeIn(x, curM))).length;
+              const incompl = n - expMonth.lines.length;
+              return <div style={muted}>{n} spese su questo mese{incompl > 0 ? ` · ${incompl} senza importo o senza mese (contano zero)` : ""} · {expMonth.toConfirm} da confermare · {items.length} in tutto nel registro</div>;
+            })()}
           </div>
           <button style={btn(true)} onClick={() => setEdit({ item: { vendor: "", what: "", amount: "", from: null, to: null, note: "", source: "", company: "", payer: "" }, isNew: true })}><Plus size={14} />Aggiungi spesa</button>
         </div>
