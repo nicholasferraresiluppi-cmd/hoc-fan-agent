@@ -7,7 +7,7 @@
  *   richieste:reviews:{token}  HASH «ripresa:numero» → giudizio. Si aggiunge e basta (hsetnx): due
  *                              giudizi insieme sulla stessa ripresa → il secondo è rifiutato
  *   richieste:media:{token}    HASH «ripresa:ref|voce» → file di esempio e nota vocale
- *   richieste:meta:{token}     HASH sentAt, openedAt, lastSeenAt, notice:{giro}
+ *   richieste:meta:{token}     HASH sentAt, openedAt, lastSeenAt, toldAt (avvisata dei giudizi), notice:{giro}
  *   richieste:taken:{token}    HASH pathname → quando è passato al montaggio
  *   (28/11/2026: prima era tutto in un solo JSON riscritto intero da ogni azione, e due azioni insieme
  *   potevano cancellarsi a vicenda: un'approvazione persa perché la modella apriva il link)
@@ -76,7 +76,7 @@ function assemble(base, reviewsH, mediaH, metaH) {
   return {
     ...base, reviews,
     shots: (base.shots || []).map((s) => ({ ...s, ref: media(s.id, "ref"), voice: media(s.id, "voce") })),
-    sentAt: num(metaH?.sentAt), openedAt: num(metaH?.openedAt), lastSeenAt: num(metaH?.lastSeenAt),
+    sentAt: num(metaH?.sentAt), openedAt: num(metaH?.openedAt), lastSeenAt: num(metaH?.lastSeenAt), toldAt: num(metaH?.toldAt),
   };
 }
 const overlays = (token) => [kv.hgetall(K.reviews(token)), kv.hgetall(K.media(token)), kv.hgetall(K.meta(token))];
@@ -88,7 +88,7 @@ export async function getRecord(token) {
 }
 /** Scrive SOLO il testo della richiesta: tutto il resto ha il suo campo. */
 function putText(rec) {
-  const { reviews, sentAt, openedAt, lastSeenAt, shots, ...base } = rec;
+  const { reviews, sentAt, openedAt, lastSeenAt, toldAt, shots, ...base } = rec;
   return kv.set(K.rec(rec.token), { ...base, shots: shots.map(({ ref, voice, ...t }) => t) });
 }
 
@@ -133,7 +133,7 @@ export async function createRequest(input, by, now = Date.now()) {
   const token = hex();
   await putText({ token, ...data, createdBy: by || null, createdAt: now, updatedAt: now, expiresAt: expiresFor(data.deadline) });
   await kv.zadd(K.index, { score: now, member: token });
-  return { ok: true, token };
+  return { ok: true, token, shots: data.shots.map((s) => s.id) };
 }
 
 export async function updateRequest(token, input, by, now = Date.now()) {
@@ -173,6 +173,13 @@ export async function markSent(token, now = Date.now()) {
   return { ok: true };
 }
 
+/** Lei sa com'è andata: il giro di giudizi è chiuso. */
+export async function markTold(token, now = Date.now()) {
+  if (!(await getRecord(token))) return { ok: false, status: 404, error: "Richiesta non trovata." };
+  await kv.hset(K.meta(token), { toldAt: now });
+  return { ok: true };
+}
+
 /**
  * Segna passati al montaggio i file approvati che chi segna ha davanti (`paths`): uno approvato nel
  * frattempo da un'altra persona resta da montare, perché nessuno l'ha scaricato.
@@ -191,11 +198,14 @@ const approvedFiles = (rec, files) => rec.shots.flatMap((s) => approvedTakes(tak
 function summary(rec, files, takenH, now) {
   const st = requestState(rec, files);
   const good = approvedFiles(rec, files);
+  const judged = Object.values(rec.reviews || {}).flat().reduce((m, r) => Math.max(m, Number(r.at) || 0), 0);
   return {
     token: rec.token, creator: rec.creator, title: rec.title, deadline: rec.deadline,
     deadlineText: deadlineText(rec.deadline, now), late: isLate(rec, st.counts, now),
     state: st.state, counts: st.counts, total: st.total, delivered: st.delivered,
-    createdAt: rec.createdAt, updatedAt: rec.updatedAt, sentAt: rec.sentAt, openedAt: rec.openedAt, lastSeenAt: rec.lastSeenAt,
+    createdAt: rec.createdAt, updatedAt: rec.updatedAt, sentAt: rec.sentAt, openedAt: rec.openedAt, lastSeenAt: rec.lastSeenAt, toldAt: rec.toldAt,
+    // guardato tutto, con un giudizio che lei non conosce ancora
+    toTell: judged > (rec.toldAt || 0) && !st.counts.da_vedere && (st.counts.da_rifare > 0 || st.state === "approvata"),
     lastUploadAt: files.filter((f) => f.kind === "take").reduce((m, f) => Math.max(m, Number(f.at) || 0), 0) || null,
     approved: good.length, toEdit: good.filter((f) => !takenH?.[f.pathname]).length,
     link: linkState(rec, now),
