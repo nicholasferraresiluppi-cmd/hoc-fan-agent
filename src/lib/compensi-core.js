@@ -47,6 +47,11 @@ export function personKey(name) {
 /** Mese "YYYY-MM" valido. */
 export const isMonthId = (m) => typeof m === "string" && /^\d{4}-(0[1-9]|1[0-2])$/.test(m);
 
+export function prevMonthId(m) {
+  const [y, mo] = m.split("-").map(Number);
+  return mo === 1 ? `${y - 1}-12` : `${y}-${String(mo - 1).padStart(2, "0")}`;
+}
+
 export function nextMonthId(m) {
   const [y, mm] = m.split("-").map(Number);
   return mm === 12 ? `${y + 1}-01` : `${y}-${String(mm + 1).padStart(2, "0")}`;
@@ -127,7 +132,11 @@ export function computeLine(line, ctx = {}) {
 /** Tutte le righe calcolate + totali per squadra e per persona. */
 export function computeMonth(doc) {
   const ctx = { fx: doc?.fx?.rate, revenues: doc?.revenues || [] };
-  const lines = (doc?.lines || []).map((l) => ({ ...l, calc: computeLine(l, ctx) }));
+  return aggregateLines((doc?.lines || []).map((l) => ({ ...l, calc: computeLine(l, ctx) })));
+}
+
+/** Righe già calcolate (con `calc`) → per squadra, per persona, totali. */
+export function aggregateLines(lines) {
 
   const teams = new Map();
   for (const l of lines) {
