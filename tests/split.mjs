@@ -1,7 +1,7 @@
 // Unit test — split-core. Esegui: node tests/split.mjs
 // Il caso grosso rifà il foglio "Team & Stipendi" di agosto 2026 di Nicholas al centesimo.
 import assert from "node:assert/strict";
-import { computeSplitMonth, personCost, activeIn, sanitizeConfig, sanitizeMonthInput, sanitizePerson, chatterFromWages, applyBusteExclusions } from "../src/lib/split-core.js";
+import { computeSplitMonth, personCost, activeIn, sanitizeConfig, sanitizeMonthInput, sanitizePerson, chatterFromWages, applyBusteExclusions, monthState } from "../src/lib/split-core.js";
 
 let n = 0;
 const t = (name, fn) => { try { fn(); n++; } catch (e) { console.error("✗", name); throw e; } };
@@ -131,5 +131,13 @@ t("busta esclusa: tolta da tutti i team e dal conteggio delle aperte", () => {
   assert.equal(o.a_0001.chatterUsd, 200); assert.equal(o.b_0001.chatterUsd, 60);
   assert.equal(o.a_0001.chatterBuste.length, 1);
   assert.equal(o.a_0001.chatterSource, "buste CreatorsPro · tutte chiuse · 1 esclusa");
+});
+t("stato del mese: in corso, da chiudere, a metà mese, chiuso", () => {
+  assert.equal(monthState({ teams: {} }, "2026-12", "2026-12-02").key, "in_corso");
+  assert.equal(monthState({ teams: { a: { revenueSource: "warehouse" } } }, "2026-11", "2026-12-02").key, "da_chiudere");
+  assert.equal(monthState({ teams: { a: { revenueSource: "warehouse" } } }, "2026-11", "2026-12-02").stale, false);
+  assert.equal(monthState({ teams: { a: { revenueSource: "warehouse (parziale)" } } }, "2026-11", "2026-12-02").stale, true);
+  assert.equal(monthState({ teams: {}, closed: { at: 1 } }, "2026-11", "2026-12-02").key, "chiuso");
+  assert.equal(sanitizeMonthInput({ closed: true }, () => "x").closed, true);
 });
 console.log(`split: ${n} ok`);

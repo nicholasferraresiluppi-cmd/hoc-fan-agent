@@ -102,7 +102,23 @@ export function sanitizeMonthInput(d, newId) {
     // buste tolte dal conto del mese (es. turno sospetto da verificare): per nome dell'operatore
     excludedBuste: (Array.isArray(d?.excludedBuste) ? d.excludedBuste : []).slice(0, 50)
       .map((x) => ({ name: str(x?.name, 120), note: str(x?.note, 300), at: Number(x?.at) || null })).filter((x) => x.name),
+    // mese chiuso (02/12/2026): il venduto è confermato dalle fatture. Chi e quando li mette il server.
+    closed: Boolean(d?.closed),
   };
+}
+
+/**
+ * Stato di un mese del conto (02/12/2026, Nicholas: «riusciamo a tenere una logica lineare dello
+ * strumento?»): in corso → da chiudere (finito, numeri dai dati) → chiuso (venduto confermato dalle
+ * fatture). `stale` = numeri presi a metà mese e mai aggiornati dopo la fine del mese.
+ */
+export function monthState(doc, m, today) {
+  const cur = String(today || "").slice(0, 7);
+  const teams = Object.values(doc?.teams || {});
+  const partialData = teams.some((t) => /parziale/i.test(t?.revenueSource || ""));
+  if (doc?.closed) return { key: "chiuso", label: "chiuso", stale: false, closedAt: doc.closed.at || null };
+  if (m >= cur) return { key: "in_corso", label: "in corso", stale: false };
+  return { key: "da_chiudere", label: "da chiudere", stale: partialData };
 }
 
 /** Costo di un accordo persona dato il revenue $ della sua base. */
