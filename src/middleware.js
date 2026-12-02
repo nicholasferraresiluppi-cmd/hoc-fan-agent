@@ -55,6 +55,11 @@ const isPublicRoute = createRouteMatcher([
   // La pagina fissa della modella con gli avvisi sul telefono (01/12/2026): stessa difesa, col token suo
   // (lib/richieste-spazio: vale solo il link in vigore) + tetti. Mostra titoli e scadenze, nessun file.
   '/riprese/(.*)', '/api/riprese/(.*)',
+  // App «House of Creators» delle creator (02/12/2026): il file che Apple legge per aprire i link
+  // delle riprese nell'app. Solo un JSON statico con l'id dell'app, nessun dato.
+  '/.well-known/apple-app-site-association',
+  // e la sua informativa privacy (testo statico)
+  '/privacy/riprese',
 ]);
 const isApiRoute = createRouteMatcher(['/api/(.*)']);
 

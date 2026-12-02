@@ -14,6 +14,7 @@ import { MODEL_CSS } from "@/components/richieste/model-css";
 import { InAppNotice } from "@/components/richieste/InAppNotice";
 import { HowTo } from "@/components/richieste/HowTo";
 import { PushCard } from "@/components/richieste/PushCard";
+import { inCreatorApp } from "@/lib/richieste-app";
 
 const API = (t) => `/api/riprese/${encodeURIComponent(t)}`;
 const dayOf = (ts) => (ts ? new Date(ts).toLocaleDateString("it-IT", { day: "numeric", month: "long" }) : "");
@@ -109,9 +110,16 @@ function Home({ d, token, preview }) {
         </ul></section>
       )}
       <HowTo />
-      <p className="small muted center">Questo link è solo tuo e resta sempre lo stesso: salvalo, o aggiungilo alla schermata Home.</p>
+      <SaveHint />
     </>
   );
+}
+
+// nell'app il link è già salvato: il consiglio serve solo nel browser
+function SaveHint() {
+  const [app, setApp] = useState(true);
+  useEffect(() => { setApp(inCreatorApp()); }, []);
+  return app ? null : <p className="small muted center">Questo link è solo tuo e resta sempre lo stesso: salvalo, o aggiungilo alla schermata Home.</p>;
 }
 
 function Row({ r, url, text }) {

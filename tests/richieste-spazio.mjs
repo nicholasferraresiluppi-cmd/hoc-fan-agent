@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { registerHooks } from "node:module";
 import { createECDH, createVerify, createPublicKey, verify as edVerify } from "node:crypto";
-import { turnOf, groupByCreator, modelHome, pushText, cleanSubscription, sanitizeRequest, redoText, remindText, whatsappText } from "../src/lib/richieste-core.js";
+import { turnOf, groupByCreator, modelHome, pushText, cleanSubscription, cleanAppDevice, sanitizeRequest, redoText, remindText, whatsappText } from "../src/lib/richieste-core.js";
 import { encrypt, vapidHeader, newVapidKeys } from "../src/lib/web-push.js";
 
 const S = new Map(), H = new Map();
@@ -22,7 +22,21 @@ globalThis.__ricKv = {
   zadd: cmd((k, { score, member }) => { h(k).set(member, score); return 1; }), zrem: cmd((k, m) => { H.get(k)?.delete(m); return 1; }),
   zrange: cmd((k) => [...(H.get(k) || new Map()).keys()].reverse()),
 };
-registerHooks({ resolve: (spec, ctx, next) => (spec === "@vercel/kv" ? { url: "data:text/javascript,export const kv = globalThis.__ricKv;", shortCircuit: true } : next(spec, ctx)) });
+registerHooks({ resolve: (spec, ctx, next) => (spec === "@vercel/kv" ? { url: "data:text/javascript,export const kv = globalThis.__ricKv;", shortCircuit: true }
+  : spec === "node:http2" ? { url: "data:text/javascript,export const connect = (...a) => globalThis.__h2(...a);", shortCircuit: true } : next(spec, ctx)) });
+// Apple (APNs) finto: ricorda le richieste e risponde con apnsAnswer (02/12/2026)
+import { EventEmitter } from "node:events";
+const apns = []; let apnsAnswer = { status: 200, body: "" };
+globalThis.__h2 = (host) => {
+  const client = new EventEmitter(); client.setTimeout = () => {}; client.close = () => {};
+  client.request = (headers) => {
+    const req = new EventEmitter(); req.setEncoding = () => {};
+    req.end = (body) => { apns.push({ host, headers, body: JSON.parse(body) }); setImmediate(() => { req.emit("response", { ":status": apnsAnswer.status }); if (apnsAnswer.body) req.emit("data", apnsAnswer.body); req.emit("end"); }); };
+    return req;
+  };
+  return client;
+};
+{ const { generateKeyPairSync } = await import("node:crypto"); Object.assign(process.env, { APNS_KEY_ID: "ABC123DEFG", APNS_TEAM_ID: "T7Y8BMFJ67", APNS_KEY: generateKeyPairSync("ec", { namedCurve: "P-256" }).privateKey.export({ type: "pkcs8", format: "pem" }).replace(/\n/g, "\\n") }); }
 const R = await import("../src/lib/richieste.js");
 const P = await import("../src/lib/richieste-spazio.js");
 
@@ -99,6 +113,36 @@ await t("cambia link: il vecchio si spegne e i telefoni si dimenticano", async (
   const old = await P.spaceOf("Giulia Amici"); const r = await P.rotateSpace("Giulia Amici");
   assert.notEqual(r.token, old); assert.equal(await P.openSpace(old), null); assert.ok(await P.openSpace(r.token));
   assert.equal((await P.spaceInfo("Giulia Amici")).phones, 0); assert.equal((await P.subscribe(old, phone())).status, 404);
+});
+
+await t("app «House of Creators»: telefono Apple accolto solo se è un indirizzo vero", () => {
+  const tok = "a".repeat(64);
+  assert.deepEqual(cleanAppDevice({ token: tok.toUpperCase(), env: "sandbox" }), { token: tok, env: "sandbox" });
+  assert.equal(cleanAppDevice({ token: tok }).env, "production", "ambiente sconosciuto = quello vero");
+  assert.equal(cleanAppDevice({ token: "zz" + tok }), null); assert.equal(cleanAppDevice({ token: "abc" }), null); assert.equal(cleanAppDevice(null), null);
+});
+await t("app: accende gli avvisi, la prova e «da rifare» arrivano ad Apple, senza la nota", async () => {
+  const tok = await P.spaceOf("Anna Costa"); const dev = { token: "b".repeat(64), env: "sandbox" }; apns.length = 0;
+  const g = await bozza("Anna Costa"); await R.markSent(g.token);
+  assert.deepEqual((await P.subscribe(tok, null, { app: dev })).welcome, { phones: 1, sent: 1 });
+  assert.equal(apns[0].host, "https://api.sandbox.push.apple.com"); assert.equal(apns[0].headers[":path"], `/3/device/${dev.token}`);
+  assert.equal(apns[0].headers["apns-topic"], "com.houseofcreators.creator"); assert.match(apns[0].headers.authorization, /^bearer [\w-]+\.[\w-]+\.[\w-]+$/);
+  assert.equal(apns[0].body.path, `/riprese/${tok}`, "toccandolo si apre la sua pagina");
+  const rec = (await R.listRequests()).find((r) => r.token === g.token);
+  assert.deepEqual(await P.notifyCreator({ ...rec, counts: { ...rec.counts, da_rifare: 1 } }, "told"), { phones: 1, sent: 1 });
+  assert.equal(apns[1].body.aps.alert.title, "Una ripresa da rifare"); assert.equal(JSON.stringify(apns[1].body).includes("guarda in camera"), false);
+  assert.equal((await P.subscribe(tok, null, { app: dev, again: true })).welcome, undefined, "ripetuto all'apertura: nessuna prova");
+  assert.equal((await P.spaceInfo("Anna Costa")).phones, 1, "lo stesso telefono non si conta due volte");
+});
+await t("app: telefono senza più l'app (410) dimenticato; percorso esterno mai nell'avviso", async () => {
+  const tok = await P.spaceOf("Anna Costa"); const rec = (await R.listRequests()).find((r) => r.creator.name === "Anna Costa");
+  apnsAnswer = { status: 410, body: JSON.stringify({ reason: "Unregistered" }) };
+  assert.deepEqual(await P.notifyCreator(rec, "remind"), { phones: 1, sent: 0 }); apnsAnswer = { status: 200, body: "" };
+  assert.equal((await P.spaceInfo("Anna Costa")).phones, 0);
+  const { apnsPayload } = await import("../src/lib/apns.js");
+  assert.equal(apnsPayload({ url: "https://evil.it/x" }).path, "/"); assert.equal(apnsPayload({ url: "//evil.it" }).path, "/");
+  await P.subscribe(tok, null, { app: { token: "c".repeat(64) } }); await P.unsubscribe(tok, null, { token: "c".repeat(64) });
+  assert.equal((await P.spaceInfo("Anna Costa")).phones, 0, "spento dall'app");
 });
 
 // ── Di chi è la mossa ──────────────────────────────────────────────────────

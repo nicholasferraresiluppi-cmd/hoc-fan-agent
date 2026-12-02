@@ -162,6 +162,7 @@
  "/playbook",
  "/playbook/[id]",
  "/privacy",
+ "/privacy/riprese",
  "/profilo",
  "/profilo/certificazioni",
  "/richiesta/[token]",
