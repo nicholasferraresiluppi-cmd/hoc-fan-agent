@@ -15,11 +15,12 @@ import { Plus, Loader2, Lock, Trash2, Check, RefreshCw } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { Modal } from "@/components/cp-style";
 import { PageHead, FilterChip, Notice, card, Tabs } from "@/components/ds";
-import { computeSplitMonth, applyBusteExclusions, activeIn } from "@/lib/split-core";
+import { computeSplitMonth, applyBusteExclusions, activeIn, monthState } from "@/lib/split-core";
 import { describeTiers, parseDealText } from "@/lib/creator-deals-core";
 import { monthLabel, nextMonthId } from "@/lib/compensi-core";
 import { confirmDialog, promptDialog } from "@/components/AppDialogs";
 
+const todayIso = new Date().toISOString().slice(0, 10);
 const fetcher = async (url) => {
   const r = await fetch(url, { cache: "no-store" });
   const j = await r.json().catch(() => null);
@@ -280,7 +281,8 @@ export default function SplitPage() {
   const setTeamInput = (teamId, k, v) => upd((d) => ({ ...d, teams: { ...d.teams, [teamId]: { ...(d.teams?.[teamId] || {}), [k]: v === "" ? null : v, [k === "revenueUsd" ? "revenueSource" : "chatterSource"]: "a mano" } } }));
 
   const run = async (what, fn) => { setBusy(what); setErr(null); try { await fn(); } catch (e) { setErr(e.message); } finally { setBusy(null); } };
-  const saveDoc = () => run("doc", async () => { const r = await send(`/api/contabilita/split/mese?m=${month}`, "PUT", { doc, rev: doc.rev ?? null }); setDoc(r.doc); setDocDirty(false); mutateMonth({ doc: r.doc }, { revalidate: false }); });
+  // override = documento da salvare al posto della bozza (es. chiudi/riapri il mese); da onClick arriva un evento, si ignora
+  const saveDoc = (override) => run("doc", async () => { const d = override && override.teams ? override : doc; const r = await send(`/api/contabilita/split/mese?m=${month}`, "PUT", { doc: d, rev: d.rev ?? null }); setDoc(r.doc); setDocDirty(false); mutateMonth({ doc: r.doc }, { revalidate: false }); });
   const saveCfg = () => run("cfg", async () => { const r = await send("/api/contabilita/split", "PUT", { config: cfg, rev: home.config.rev ?? 0 }); setCfg(r.config); setCfgDirty(false); mutateHome({ ...home, config: r.config }, { revalidate: false }); });
   const newMonth = () => run("new", async () => {
     if (docDirty && !(await confirmDialog("Modifiche non salvate nel mese aperto. Continuare?"))) return;
@@ -339,7 +341,7 @@ export default function SplitPage() {
       {err && <Notice danger>{err}</Notice>}
       {months.length === 0 && <Notice>Nessun mese ancora: crealo con «Nuovo mese».</Notice>}
       <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
-        {months.map((m) => <FilterChip key={m} label={monthLabel(m)} active={m === month} onClick={async () => { if (docDirty && !(await confirmDialog("Modifiche non salvate: cambiare mese le perde. Continuare?"))) return; setDocDirty(false); setMonth(m); }} />)}
+        {months.map((m) => <FilterChip key={m} label={m === month && doc ? `${monthLabel(m)} · ${monthState(doc, m, todayIso).label}` : monthLabel(m)} active={m === month} onClick={async () => { if (docDirty && !(await confirmDialog("Modifiche non salvate: cambiare mese le perde. Continuare?"))) return; setDocDirty(false); setMonth(m); }} />)}
       </div>
       {mErr && <Notice danger>{mErr.message}</Notice>}
       <Tabs items={tabs} value={tab} onChange={setTab} />
@@ -363,6 +365,25 @@ export default function SplitPage() {
           <span style={muted}>{(() => { const src = calc.teams.find((t) => t.chatterSource)?.chatterSource; return src ? `Chatter: ${src.replace(/^buste CreatorsPro · /, "buste ")}` : "Chatter non ancora preso dalle buste"; })()}</span>
           <button style={{ ...btn(), marginLeft: "auto" }} onClick={() => setUpdating(true)}><RefreshCw size={14} />Aggiorna il mese</button>
         </div>
+        {(() => {
+          const st = monthState(doc, month, todayIso);
+          const setClosed = async (v) => {
+            if (!(await confirmDialog(v ? { title: `Chiudere ${monthLabel(month)}?`, message: "Chiudi il mese quando il venduto è confermato dalle fatture e le buste degli operatori sono chiuse. Si potrà riaprire; resta tutto nel registro modifiche.", ok: "Chiudi il mese" } : { title: `Riaprire ${monthLabel(month)}?`, ok: "Riapri" }))) return;
+            await saveDoc({ ...doc, closed: v });
+          };
+          return (
+            <div style={{ ...card, padding: "10px 14px", display: "flex", gap: 10, alignItems: "center", flexWrap: "wrap", marginBottom: 12 }}>
+              <span style={{ fontSize: 14, color: st.stale ? CP.accentRed : CP.textPrimary }}>
+                {st.key === "chiuso" ? `Mese chiuso${doc.closed?.at ? ` il ${new Date(doc.closed.at).toLocaleDateString("it-IT")}` : ""}: venduto confermato dalle fatture.`
+                  : st.key === "in_corso" ? "Mese in corso: numeri provvisori fino a oggi."
+                  : st.stale ? "Da chiudere, ma i numeri sono stati presi a metà mese: premi «Aggiorna il mese» e salva."
+                  : "Da chiudere: numeri dai dati. Correggi il venduto con le fatture, poi chiudi il mese."}
+              </span>
+              {st.key === "da_chiudere" && <button style={{ ...btn(true), marginLeft: "auto" }} disabled={docDirty || st.stale} title={st.stale ? "Prima aggiorna il mese" : docDirty ? "Prima salva" : ""} onClick={() => setClosed(true)}><Check size={14} />Chiudi il mese</button>}
+              {st.key === "chiuso" && <button style={{ ...btn(), marginLeft: "auto" }} disabled={docDirty} onClick={() => setClosed(false)}>Riapri</button>}
+            </div>
+          );
+        })()}
         {info && <Notice>{info}</Notice>}
         {T.problems > 0 && <Notice danger>{T.problems} team con dati mancanti (revenue, cambio o accordo): contano zero finché non si completano.</Notice>}
 

@@ -53,7 +53,9 @@ export async function saveSplitMonth(m, input, { by, expectRev = null }) {
   if (!isMonthId(m)) throw new Error("mese non valido");
   const cur = await getSplitMonth(m);
   if (cur && expectRev !== null && Number(expectRev) !== Number(cur.rev || 0)) throw new ConflictError("Qualcun altro ha salvato questo mese nel frattempo: ricarica la pagina.");
-  const doc = { month: m, rev: (cur?.rev || 0) + 1, ...sanitizeMonthInput(input, newSplitId), createdAt: cur?.createdAt || Date.now(), updatedAt: Date.now(), updatedBy: by || null };
+  const clean = sanitizeMonthInput(input, newSplitId);
+  const closed = clean.closed ? { at: cur?.closed?.at || Date.now(), by: cur?.closed?.by || by || null } : null;
+  const doc = { month: m, rev: (cur?.rev || 0) + 1, ...clean, closed, createdAt: cur?.createdAt || Date.now(), updatedAt: Date.now(), updatedBy: by || null };
   await kv.set(K.month(m), sealJson(doc, K.month(m)));
   await kv.sadd(K.months, m);
   return doc;

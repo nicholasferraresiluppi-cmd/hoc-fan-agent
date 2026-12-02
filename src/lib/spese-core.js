@@ -23,7 +23,7 @@
  *    l'azienda = utile (testato).
  * Logica pura, testata in tests/spese.mjs.
  */
-import { computeSplitMonth, activeIn } from "./split-core.js";
+import { computeSplitMonth, activeIn, monthState } from "./split-core.js";
 import { isMonthId, toNumber, monthLabel, normalizeTiers } from "./compensi-core.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
@@ -221,6 +221,7 @@ export function computeQuadro(config, monthDocs, expenses, today) {
     return {
       month: m,
       partial: m >= curMonth,
+      state: monthState(doc, m, today),
       fx,
       fxSource: calc.fx ? doc?.fx?.source || "inserito a mano" : fx ? "cambio del mese mancante: per le spese si usa l'ultimo noto" : "",
       revenueUsd: T.revenueUsd,

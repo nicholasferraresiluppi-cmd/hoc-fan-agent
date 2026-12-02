@@ -141,6 +141,7 @@ export function diffSplitMonth(prev, next, config) {
   const out = [];
   const fx = diffFields(prev?.fx || {}, next?.fx || {}, [["Cambio $→€", (f) => txt(f.rate ? String(f.rate).replace(".", ",") : "")]]);
   if (fx.length) out.push({ area, ref, person: "", personKey: "", kind: "modificata", what: "Cambio del mese", changes: fx });
+  if (Boolean(prev?.closed) !== Boolean(next?.closed)) out.push({ area, ref, person: "", personKey: "", kind: "modificata", what: next?.closed ? "Mese chiuso" : "Mese riaperto", changes: [{ label: "Stato", from: prev?.closed ? "chiuso" : "aperto", to: next?.closed ? "chiuso" : "aperto" }] });
   const ids = new Set([...Object.keys(prev?.teams || {}), ...Object.keys(next?.teams || {})]);
   for (const id of ids) {
     const ch = diffFields(prev?.teams?.[id] || {}, next?.teams?.[id] || {}, [

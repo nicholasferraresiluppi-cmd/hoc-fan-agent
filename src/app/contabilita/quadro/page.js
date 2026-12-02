@@ -66,6 +66,16 @@ function describeDeal(d) {
 }
 const period = (x) => [x.from && `da ${monthLabel(x.from)}`, x.to && `fino a ${monthLabel(x.to)}`].filter(Boolean).join(" ");
 
+// ── Stato del mese (02/12/2026): in corso → da chiudere → chiuso, sempre detto in chiaro ──
+function MonthStateNotice({ qm }) {
+  const st = qm.state || {};
+  const go = <a href="/contabilita/split" style={{ color: CP.accentSoftText }}>Conto dello split</a>;
+  if (st.key === "chiuso") return <Notice>{monthLabel(qm.month)} è chiuso{st.closedAt ? ` dal ${new Date(st.closedAt).toLocaleDateString("it-IT")}` : ""}: il venduto è confermato dalle fatture.</Notice>;
+  if (st.key === "in_corso") return <Notice>Mese in corso: il venduto e le buste degli operatori arrivano fino a oggi, mentre i fissi delle persone e le spese mensili contano già il mese intero. L&apos;utile vero si legge a mese chiuso.</Notice>;
+  if (st.stale) return <Notice danger>I numeri di {monthLabel(qm.month)} sono stati presi a metà mese e non sono mai stati aggiornati: l&apos;utile qui sotto non è vero. Nel {go} apri il mese, premi «Aggiorna il mese» e salva.</Notice>;
+  return <Notice>{monthLabel(qm.month)} è da chiudere: i numeri vengono dai dati e vanno confermati con le fatture. Quando sono confermati, nel {go} premi «Chiudi il mese».</Notice>;
+}
+
 // ── Schede: un team per riquadro (02/12/2026, Nicholas: «dovrei vedere un riquadro col team completo») ──
 const SHADE = { persone: `color-mix(in srgb, ${CP.textPrimary} 62%, transparent)`, operatori: `color-mix(in srgb, ${CP.textPrimary} 38%, transparent)`, spese: `color-mix(in srgb, ${CP.textPrimary} 20%, transparent)`, resta: CP.accent };
 const Dot = ({ c }) => <span style={{ width: 8, height: 8, borderRadius: 4, background: c, display: "inline-block", flex: "none" }} />;
@@ -294,7 +304,7 @@ export default function QuadroPage() {
   // di default l'ultimo mese CHIUSO (il mese in corso è parziale); se non c'è, l'ultimo
   useEffect(() => {
     if (month || !months.length) return;
-    setMonth(([...months].reverse().find((m) => !m.partial) || months[months.length - 1]).month);
+    setMonth(([...months].reverse().find((m) => m.state?.key === "chiuso") || [...months].reverse().find((m) => !m.partial) || months[months.length - 1]).month);
   }, [months, month]);
   const checks = useMemo(() => (quadro ? quadroChecks(data.config, quadro, items, today) : []), [quadro, data, items, today]);
 
@@ -376,7 +386,7 @@ export default function QuadroPage() {
       {months.length === 0 && <EmptyState title="Nessun mese nel conto">Il quadro parte dai mesi del Conto dello split: creane uno lì con «Nuovo mese».</EmptyState>}
       {months.length > 0 && (
         <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginBottom: 14 }}>
-          {months.map((m) => <FilterChip key={m.month} label={`${monthLabel(m.month)}${m.partial ? " · in corso" : ""}`} active={m.month === month} onClick={() => setMonth(m.month)} />)}
+          {months.map((m) => <FilterChip key={m.month} label={`${monthLabel(m.month)} · ${m.state?.label || ""}`} active={m.month === month} onClick={() => setMonth(m.month)} />)}
         </div>
       )}
       <Tabs items={tabs} value={tab} onChange={setTab} />
@@ -385,7 +395,7 @@ export default function QuadroPage() {
       {tab === "quadro" && qm && (<>
         <div style={{ background: CP.textPrimary, color: CP.bg, borderRadius: 18, padding: "22px 24px", display: "flex", justifyContent: "space-between", alignItems: "flex-end", gap: 20, flexWrap: "wrap", marginBottom: 10 }}>
           <div>
-            <div style={{ fontSize: 13, opacity: 0.65 }}>Utile di {monthLabel(qm.month)}{qm.partial ? " (mese in corso, fino a oggi)" : ""}</div>
+            <div style={{ fontSize: 13, opacity: 0.65 }}>Utile di {monthLabel(qm.month)} · {qm.state?.key === "chiuso" ? "chiuso" : qm.state?.key === "in_corso" ? "mese in corso, fino a oggi" : qm.state?.stale ? "numeri di metà mese, da aggiornare" : "provvisorio, da chiudere con le fatture"}</div>
             <div style={{ fontSize: 44, fontWeight: 500, letterSpacing: "-0.02em", lineHeight: 1.1, fontVariantNumeric: "tabular-nums" }}>{eur(qm.utileEur)}</div>
             <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>
               {qm.marginPct === null ? "Non entra niente" : qm.marginPct >= 0 ? `Su 100 € che entrano ne restano ${Math.round(qm.marginPct * 100)}` : `In perdita: ogni 100 € che entrano ne escono ${100 - Math.round(qm.marginPct * 100)}`}
@@ -415,7 +425,7 @@ export default function QuadroPage() {
           </Spiega>
           {expMonth.toConfirm > 0 && <span style={muted}>{expMonth.toConfirm} spese di questo mese sono ancora da confermare.</span>}
         </div>
-        {qm.partial && <Notice>Mese in corso: il venduto e le buste degli operatori arrivano fino a oggi, mentre i fissi delle persone e le spese mensili contano già il mese intero. L&apos;utile vero si legge a mese chiuso.</Notice>}
+        <MonthStateNotice qm={qm} />
         {qm.problems > 0 && <Notice danger>{qm.problems} creator con dati mancanti in questo mese (venduto, cambio o accordo): contano zero finché non si completano nel Conto dello split.</Notice>}
 
         <SectionTitle aside="dal team che lascia di più a quello che lascia di meno · apri una riga per vedere chi c'è sotto">Team per team</SectionTitle>
