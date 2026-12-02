@@ -4,7 +4,9 @@
  * GET → { doc: { rev, items }, owner }      PUT { items, rev } → salva
  */
 import { requireAccounting, audit } from "@/lib/compensi-access";
-import { getSplitExpenses, saveSplitExpenses } from "@/lib/split";
+import { getSplitExpenses, saveSplitExpenses, getSplitConfig } from "@/lib/split";
+import { logChanges } from "@/lib/acct-changes";
+import { diffExpenses } from "@/lib/acct-changes-core";
 import { ConflictError } from "@/lib/compensi";
 
 export const runtime = "nodejs";
@@ -24,7 +26,9 @@ export async function PUT(request) {
   const body = await request.json().catch(() => null);
   if (!Array.isArray(body?.items)) return Response.json({ error: "dati mancanti" }, { status: 400, headers: NS });
   try {
+    const prev = await getSplitExpenses();
     const doc = await saveSplitExpenses(body.items, { by: az.userId, expectRev: body.rev ?? null });
+    await logChanges(diffExpenses(prev.items, doc.items, await getSplitConfig()), az.userId);
     await audit(az.userId, "spese split salvate", { name: `${doc.items.length} voci`, rev: doc.rev });
     return Response.json({ doc }, { headers: NS });
   } catch (e) {

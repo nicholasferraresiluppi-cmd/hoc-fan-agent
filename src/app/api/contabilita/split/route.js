@@ -5,6 +5,8 @@
  */
 import { requireAccounting, audit } from "@/lib/compensi-access";
 import { getSplitConfig, saveSplitConfig, listSplitMonths } from "@/lib/split";
+import { logChanges } from "@/lib/acct-changes";
+import { diffSplitConfig } from "@/lib/acct-changes-core";
 import { ConflictError } from "@/lib/compensi";
 
 export const runtime = "nodejs";
@@ -25,7 +27,9 @@ export async function PUT(request) {
   const body = await request.json().catch(() => null);
   if (!body?.config) return Response.json({ error: "dati mancanti" }, { status: 400, headers: NS });
   try {
+    const prev = await getSplitConfig();
     const config = await saveSplitConfig(body.config, { by: az.userId, expectRev: body.rev ?? null });
+    await logChanges(diffSplitConfig(prev, config), az.userId);
     await audit(az.userId, "accordi split salvati", { name: `${config.teams.length} team, ${config.people.length} accordi persona` });
     return Response.json({ config }, { headers: NS });
   } catch (e) {
