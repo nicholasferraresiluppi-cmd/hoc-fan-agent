@@ -31,6 +31,40 @@ const str = (v, max = 200) => String(v ?? "").slice(0, max).trim();
 const okId = (v) => /^[a-z0-9_-]{4,40}$/i.test(v || "");
 const optMonth = (v) => (isMonthId(v) ? v : null);
 const fmtEur = (n) => new Intl.NumberFormat("it-IT", { style: "currency", currency: "EUR", maximumFractionDigits: 0, useGrouping: "always" }).format(n || 0);
+const fmtUsd = (n) => `${new Intl.NumberFormat("it-IT", { maximumFractionDigits: 0, useGrouping: "always" }).format(n || 0)} $`;
+const fmtPct = (f) => `${(Math.round((f || 0) * 10000) / 100).toLocaleString("it-IT")}%`;
+export const fmtFx = (fx) => (fx > 0 ? fx.toLocaleString("it-IT", { minimumFractionDigits: 2, maximumFractionDigits: 4 }) : "?");
+
+/**
+ * Come si arriva al costo di un accordo persona, in parole (02/12/2026, Nicholas: «alcuni hanno i deal in
+ * euro, altri collegati alla revenue della modella vanno convertiti»). `d` = accordo calcolato da
+ * computeSplitMonth (con cost e baseUsd), `fx` = cambio del mese. Es.:
+ *  «fisso 2.000 €» · «2% di 117.054 $ × 0,89 = 2.090 €» · «vale il minimo 2.500 € (il 2% di 90.000 $ × 0,89 fa 1.602 €)».
+ */
+export function dealHow(d, fx) {
+  const c = d?.cost || {};
+  const tiers = d?.tiers || [];
+  const fixed = Number(d?.fixedEur) || 0;
+  const minRaw = Number(d?.min) || 0;
+  const minStr = d?.minCur === "USD" ? `${fmtUsd(minRaw)} × ${fmtFx(fx)} = ${fmtEur(c.minEur)}` : fmtEur(minRaw);
+  const parts = [];
+  if (fixed) parts.push(`fisso ${fmtEur(fixed)}`);
+  if (tiers.length) {
+    const base = d.capUsd > 0 ? Math.min(Number(d.baseUsd) || 0, d.capUsd) : Number(d.baseUsd) || 0;
+    const nTeams = (d.parts || []).length;
+    const on = `${fmtUsd(base)}${d.capUsd > 0 && Number(d.baseUsd) > d.capUsd ? " (tetto)" : ""}${nTeams > 1 ? ` di venduto dei suoi ${nTeams} team` : ""}`;
+    const first = Math.min(...tiers.map((t) => Number(t.fromUsd) || 0));
+    if (!(c.pct > 0)) {
+      const why = `la percentuale parte sopra ${fmtUsd(first)}, con ${on} non scatta`;
+      parts.push(minRaw ? `vale il minimo ${minStr} (${why})` : `0 € (${why})`);
+    } else {
+      const comm = `${fmtPct(c.pct)} di ${on} × ${fmtFx(fx)}`;
+      if (c.minApplied) parts.push(`vale il minimo ${minStr} (il ${comm} farebbe ${fmtEur(c.commissionEur)})`);
+      else parts.push(`${comm} = ${fmtEur(c.commissionEur)}${minRaw ? ` (sopra il minimo di ${minStr})` : ""}`);
+    }
+  } else if (minRaw) parts.push(`minimo ${minStr}`);
+  return parts.join(" + ") || "accordo da impostare";
+}
 
 export const CATEGORIES = [
   "Software e abbonamenti",
@@ -164,7 +198,7 @@ export function computeQuadro(config, monthDocs, expenses, today) {
         // il riquadro del team: chi c'è sotto e cosa pesa
         feePct: teamPct[t.id] || 0,
         staffEur: t.staffEur, chatterEur: t.chatterEur, chatterCount: (t.chatterBuste || []).length, extras: t.extras, extrasEur: t.extrasEur,
-        people: groupPeople(t.members, nameOf, t.id),
+        people: groupPeople(t.members, nameOf, t.id, calc.fx),
         spese: exp.lines.filter((l) => l.teamId === t.id),
       };
     }).sort((a, b) => b.utileEur - a.utileEur);
@@ -173,8 +207,8 @@ export function computeQuadro(config, monthDocs, expenses, today) {
     const struct = calc.teams.filter((t) => !t.creator);
     const company = {
       people: [
-        ...struct.flatMap((t) => groupPeople(t.members, nameOf, t.id).map((p) => ({ ...p, area: t.name }))),
-        ...groupPeople(calc.orphans.map((d) => ({ person: d.person, role: d.role, eur: d.cost.eur, share: 1, deal: d })), nameOf, "").map((p) => ({ ...p, area: "senza team" })),
+        ...struct.flatMap((t) => groupPeople(t.members, nameOf, t.id, calc.fx).map((p) => ({ ...p, area: t.name }))),
+        ...groupPeople(calc.orphans.map((d) => ({ person: d.person, role: d.role, eur: d.cost.eur, share: 1, deal: d })), nameOf, "", calc.fx).map((p) => ({ ...p, area: "senza team" })),
       ].sort((a, b) => b.eur - a.eur),
       chatterEur: round2(struct.reduce((s, t) => s + t.chatterEur, 0)),
       extras: [...calc.agencyExtras, ...struct.flatMap((t) => t.extras)],
@@ -188,6 +222,7 @@ export function computeQuadro(config, monthDocs, expenses, today) {
       month: m,
       partial: m >= curMonth,
       fx,
+      fxSource: calc.fx ? doc?.fx?.source || "inserito a mano" : fx ? "cambio del mese mancante: per le spese si usa l'ultimo noto" : "",
       revenueUsd: T.revenueUsd,
       feeEur: T.feeEur,
       staffEur: T.staffEur,
@@ -210,14 +245,15 @@ export function computeQuadro(config, monthDocs, expenses, today) {
 }
 
 /** Le persone di un team, una riga per persona (più accordi sommati), con gli altri team su cui sono divise. */
-function groupPeople(members, nameOf, teamId) {
+function groupPeople(members, nameOf, teamId, fx) {
   const by = new Map();
   for (const x of members || []) {
     const k = String(x.person || "").trim().toLowerCase() || `—${x.role}`;
-    if (!by.has(k)) by.set(k, { person: x.person || "(da assegnare)", roles: [], eur: 0, others: new Set() });
+    if (!by.has(k)) by.set(k, { person: x.person || "(da assegnare)", roles: [], eur: 0, others: new Set(), hows: [] });
     const p = by.get(k);
     if (x.role && !p.roles.includes(x.role)) p.roles.push(x.role);
     p.eur = round2(p.eur + x.eur);
+    if (x.deal) p.hows.push(dealHow(x.deal, fx) + (x.share < 1 ? ` → su questo team ${Math.round(x.share * 100)}% = ${fmtEur(x.eur)}` : ""));
     for (const part of x.deal?.parts || []) if (part.teamId !== teamId) p.others.add(nameOf.get(part.teamId) || "?");
   }
   return [...by.values()].map((p) => ({ ...p, others: [...p.others] })).sort((a, b) => b.eur - a.eur);

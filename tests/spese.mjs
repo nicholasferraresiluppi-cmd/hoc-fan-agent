@@ -168,5 +168,19 @@ t("schede: tutta l'azienda + somma dei team = utile del mese", () => {
   assert.ok(oct.company.spese.some((l) => l.vendor === "ClickUp"));
 });
 
+t("calcolo in parole: fisso, percentuale convertita, minimo", () => {
+  const sp = (x) => x.replace(/[\u00a0\u202f]/g, " ");
+  const sara = oct.creators.find((c) => c.id === "team_aaaa").people[0];
+  assert.match(sp(sara.hows[0]), /^2% di 100\.000 \$ × 0,90 = 1\.800 € \(sopra il minimo di 1\.000 €\)$/);
+  const gio = oct.company.people.find((p) => p.person === "Gio");
+  assert.deepEqual(gio.hows.map(sp), ["fisso 1.500 €"]);
+  const lia = oct.creators.find((c) => c.id === "team_bbbb").people[0];
+  assert.match(sp(lia.hows[0]), /^fisso 1\.800 € \+ 1% di 10\.000 \$ × 0,90 = 90 €$/);
+  const q2 = computeQuadro(config, { "2026-10": { fx: { rate: 0.9, source: "media BCE" }, teams: { team_aaaa: { revenueUsd: 10000, chatterUsd: 0 } }, extras: [] } }, [], "2026-11-18");
+  const s2 = q2.months[0].creators.find((c) => c.id === "team_aaaa").people[0];
+  assert.match(sp(s2.hows[0]), /^vale il minimo 1\.000 € \(il 2% di 10\.000 \$ × 0,90 farebbe 180 €\)$/);
+  assert.equal(q2.months[0].fxSource, "media BCE");
+});
+
 function close(a, b, eps = 0.05) { assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`); }
 console.log(`✓ spese-core: ${n} test`);

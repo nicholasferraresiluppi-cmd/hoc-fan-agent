@@ -17,7 +17,7 @@ import { Plus, Loader2, Lock, Trash2, Check, Download } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { Modal } from "@/components/cp-style";
 import { PageHead, FilterChip, Notice, Tabs, DataTable, SectionTitle, Spiega, EmptyState, card } from "@/components/ds";
-import { computeQuadro, computeExpensesMonth, moneyFlow, quadroChecks, sanitizeExpense, CATEGORIES, CADENCES, MARKETING, QUOTA_MODES } from "@/lib/spese-core";
+import { computeQuadro, computeExpensesMonth, moneyFlow, quadroChecks, sanitizeExpense, CATEGORIES, CADENCES, MARKETING, QUOTA_MODES, dealHow, fmtFx } from "@/lib/spese-core";
 import { activeIn } from "@/lib/split-core";
 import { describeTiers } from "@/lib/creator-deals-core";
 import { monthLabel } from "@/lib/compensi-core";
@@ -106,9 +106,13 @@ function CostRow({ color, label, total, children }) {
     </details>
   );
 }
-const SubRow = ({ left, sub, right }) => (
+const SubRow = ({ left, sub, right, note }) => (
   <div style={{ display: "flex", gap: 8, fontSize: 13, color: CP.textSecondary, alignItems: "baseline" }}>
-    <span style={{ flex: 1, minWidth: 0 }}>{left}{sub && <span style={muted}> · {sub}</span>}</span><span style={num}>{right}</span>
+    <span style={{ flex: 1, minWidth: 0 }}>
+      {left}{sub && <span style={muted}> · {sub}</span>}
+      {note && <span style={{ ...muted, display: "block", fontSize: 11.5, lineHeight: 1.45 }}>{note}</span>}
+    </span>
+    <span style={num}>{right}</span>
   </div>
 );
 const personSub = (p) => [p.roles.join(", "), p.others?.length && `diviso con ${p.others.join(", ")}`].filter(Boolean).join(" · ");
@@ -136,7 +140,7 @@ function TeamCard({ c }) {
       <div style={{ ...muted, marginBottom: 6 }}>{restaPct === null ? "Non entra niente questo mese: i costi sono tutti in perdita" : restaPct >= 0 ? `Su 100 € che entrano ne restano ${restaPct}` : `In perdita: ogni 100 € che entrano ne escono ${100 - restaPct}`}{c.problems.length > 0 && <> · <span style={{ color: CP.accentSoftText }}>{c.problems.join(", ")}</span></>}</div>
       <div style={{ borderTop: `1px solid ${CP.border}` }}>
         <CostRow color={SHADE.persone} label={c.people.length ? `Persone (${c.people.length})` : "Persone"} total={c.staffEur}>
-          {c.people.length ? c.people.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} />) : null}
+          {c.people.length ? c.people.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} note={p.hows?.join(" · ")} />) : null}
         </CostRow>
         <CostRow color={SHADE.operatori} label={`Operatori in chat${c.chatterCount ? ` (${c.chatterCount})` : ""}`} total={c.chatterEur} />
         <CostRow color={SHADE.spese} label="Spese e marketing" total={speseTot}>
@@ -172,7 +176,7 @@ function CompanyCard({ co }) {
           return (
             <div key={a} style={{ borderTop: `1px solid ${CP.border}` }}>
               <CostRow color={SHADE.persone} label={`Persone · ${a} (${ps.length})`} total={ps.reduce((s, p) => s + p.eur, 0)}>
-                {ps.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} />)}
+                {ps.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} note={p.hows?.join(" · ")} />)}
               </CostRow>
             </div>
           );
@@ -387,6 +391,9 @@ export default function QuadroPage() {
               {qm.marginPct === null ? "Non entra niente" : qm.marginPct >= 0 ? `Su 100 € che entrano ne restano ${Math.round(qm.marginPct * 100)}` : `In perdita: ogni 100 € che entrano ne escono ${100 - Math.round(qm.marginPct * 100)}`}
               {delta !== null && ` · ${delta >= 0 ? "+" : "−"}${eur(Math.abs(delta))} su ${monthLabel(prev.month)}`}
             </div>
+            <div style={{ fontSize: 12, opacity: 0.6, marginTop: 6 }}>
+              {qm.fx ? `Cambio del mese: 1 $ = ${fmtFx(qm.fx)} € · ${qm.fxSource}` : "Cambio del mese mancante: si inserisce nel Conto dello split"}
+            </div>
           </div>
           <div style={{ display: "grid", gridTemplateColumns: "auto auto", columnGap: 18, rowGap: 3, fontSize: 13, fontVariantNumeric: "tabular-nums" }}>
             <span style={{ opacity: 0.65 }}>Venduto delle creator</span><span style={{ textAlign: "right" }}>{usd(qm.revenueUsd)}</span>
@@ -400,6 +407,7 @@ export default function QuadroPage() {
         <div style={{ display: "flex", gap: 12, flexWrap: "wrap", alignItems: "center", marginBottom: 14 }}>
           <Spiega>
             <div><b style={{ fontWeight: 500 }}>Entra a HOC</b> = venduto netto di ogni creator (dopo la quota OnlyFans) × la percentuale del suo accordo, in euro al cambio del mese.</div>
+            <div><b style={{ fontWeight: 500 }}>Dollari ed euro</b>: le creator vendono in dollari. La nostra quota, le percentuali delle persone sul venduto, gli operatori e le spese in dollari si convertono al cambio del mese (media ufficiale BCE). I fissi e i minimi in euro restano come sono. Apri «Persone» in una scheda per vedere il calcolo di ognuno.</div>
             <div><b style={{ fontWeight: 500 }}>Persone</b> = gli accordi del Conto dello split (sales manager, social, formazione, struttura). <b style={{ fontWeight: 500 }}>Operatori</b> = le buste CreatorsPro del mese.</div>
             <div><b style={{ fontWeight: 500 }}>Spese</b> = il registro spese: le mensili pesano intere, le annuali un dodicesimo al mese, le una tantum nel loro mese; quelle in comune con tutta HOC solo per la quota del tuo split. Il marketing di una creator si divide con lei: pesa per la nostra percentuale dell&apos;accordo.</div>
             <div><b style={{ fontWeight: 500 }}>Team per team</b>: ogni creator con chi lavora su di lei e le sue spese. Chi lavora su più team è diviso tra quei team. Tutto il resto (struttura, Academy, spese generali) sta in «Tutta l&apos;azienda».</div>
@@ -524,6 +532,7 @@ export default function QuadroPage() {
         {(() => {
           const m = month || today.slice(0, 7);
           const costOf = new Map((qm?.calc.deals || []).map((d) => [d.id, d.cost.eur]));
+          const howOf = new Map((qm?.calc.deals || []).map((d) => [d.id, dealHow(d, qm.calc.fx)]));
           const rows = cfg.people.filter((d) => !(d.to && d.to < m)).map((d) => ({ ...d, cost: costOf.get(d.id) ?? null, onTeams: d.teamIds.map(teamName).join(" + ") || "agenzia" }));
           return (<>
             <SectionTitle aside={`${rows.length} accordi validi da ${monthLabel(m)} in poi · costo calcolato su ${monthLabel(m)}`}>Accordi con le persone</SectionTitle>
@@ -536,7 +545,7 @@ export default function QuadroPage() {
                 { key: "onTeams", label: "Su chi", render: (r) => <span style={{ fontSize: 13 }}>{r.onTeams}</span> },
                 { key: "deal", label: "Accordo", sortable: false, render: (r) => <span style={{ fontSize: 13 }}>{describeDeal(r)}</span> },
                 { key: "period", label: "Quando", sortable: false, render: (r) => <span style={muted}>{period(r)}</span> },
-                { key: "cost", label: `Costo ${monthLabel(m)}`, align: "right", render: (r) => (r.cost === null ? <span style={muted}>non attivo</span> : eur(r.cost)) },
+                { key: "cost", label: `Costo ${monthLabel(m)}`, align: "right", render: (r) => (r.cost === null ? <span style={muted}>non attivo</span> : <div><div>{eur(r.cost)}</div>{howOf.get(r.id) && !/^fisso [^+]*$/.test(howOf.get(r.id)) && <div style={{ ...muted, fontSize: 11.5, maxWidth: 280, marginLeft: "auto" }}>{howOf.get(r.id)}</div>}</div>) },
               ]}
             />
           </>);
