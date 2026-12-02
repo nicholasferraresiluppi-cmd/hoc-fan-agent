@@ -22,6 +22,7 @@ import { PageHead, FilterChip, Notice, DataTable, SectionTitle, Metric, card, Ta
 import { computeMonth, monthLabel, nextMonthId, personKey, normalizeTiers, namesMatch } from "@/lib/compensi-core";
 import { confirmDialog, alertDialog } from "@/components/AppDialogs";
 import { entryIsAbout } from "@/lib/acct-changes-core";
+import { LIST_KINDS, SEP, lineValues, outOfList, usage, sameName } from "@/lib/acct-lists-core";
 
 const fetcher = async (url) => {
   const r = await fetch(url, { cache: "no-store" });
@@ -54,8 +55,28 @@ function AppliedTag({ calc }) {
   return <span style={{ fontSize: 12, color: calc.applied === "variabile" ? CP.accentSoftText : CP.textMuted }}>{t}</span>;
 }
 
+// ── Scelta da un elenco deciso prima (02/12/2026): tutte le voci sempre visibili, un clic ──
+function ChipPicker({ options, value, onChange, multi = false, manageHint }) {
+  const vals = multi ? String(value || "").split(SEP).map((x) => x.trim()).filter(Boolean) : value ? [value] : [];
+  const extra = vals.filter((v) => !options.some((o) => sameName(o, v)));
+  const on = (o) => vals.some((v) => sameName(v, o));
+  const toggle = (o) => {
+    if (!multi) return onChange(on(o) ? "" : o);
+    onChange((on(o) ? vals.filter((v) => !sameName(v, o)) : [...vals, o]).join(SEP));
+  };
+  return (
+    <div>
+      <div style={{ display: "flex", gap: 6, flexWrap: "wrap" }}>
+        {options.map((o) => <FilterChip key={o} label={o} active={on(o)} onClick={() => toggle(o)} />)}
+        {extra.map((v) => <FilterChip key={`x-${v}`} label={`${v} · fuori elenco`} active onClick={() => toggle(v)} />)}
+      </div>
+      {manageHint && <div style={{ fontSize: 11.5, color: CP.textMuted, marginTop: 4 }}>{manageHint}</div>}
+    </div>
+  );
+}
+
 // ── Modifica di una riga ─────────────────────────────────────────────────────
-function LineEditor({ line, revenues, teams, onSave, onDelete, onClose }) {
+function LineEditor({ line, revenues, lists, onSave, onDelete, onClose }) {
   const [l, setL] = useState(() => JSON.parse(JSON.stringify(line)));
   const set = (k, v) => setL((x) => ({ ...x, [k]: v }));
   const rule = l.rule || { minEur: 0, tiers: [{ fromUsd: 0, pct: 0 }], projects: [] };
@@ -65,13 +86,11 @@ function LineEditor({ line, revenues, teams, onSave, onDelete, onClose }) {
     <div style={{ display: "grid", gap: 12 }}>
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
         <Field label="Persona"><input style={input} value={l.person} onChange={(e) => set("person", e.target.value)} /></Field>
-        <Field label="Mansione"><input style={input} value={l.mansione} onChange={(e) => set("mansione", e.target.value)} /></Field>
-        <Field label="Squadra">
-          <input style={input} list="acct-teams" value={l.team} onChange={(e) => set("team", e.target.value)} />
-          <datalist id="acct-teams">{teams.map((t) => <option key={t} value={t} />)}</datalist>
-        </Field>
-        <Field label="Su chi lavora"><input style={input} value={l.projects} onChange={(e) => set("projects", e.target.value)} /></Field>
       </div>
+      <Field label="Mansione"><ChipPicker options={lists?.roles || []} value={l.mansione} onChange={(v) => set("mansione", v)} /></Field>
+      <Field label="Squadra"><ChipPicker options={lists?.squads || []} value={l.team} onChange={(v) => set("team", v)} /></Field>
+      <Field label="Su chi lavora (anche più di una)"><ChipPicker multi options={lists?.projects || []} value={l.projects} onChange={(v) => set("projects", v)}
+        manageHint="Manca una voce? Si aggiunge in «Squadre e mansioni», così resta uguale per tutti." /></Field>
       <div style={{ display: "flex", gap: 8 }}>
         <FilterChip label="Fisso" active={l.method === "fisso"} onClick={() => set("method", "fisso")} />
         <FilterChip label="Gamification" active={l.method === "gamification"} onClick={() => setL((x) => ({ ...x, method: "gamification", rule }))} />
@@ -257,6 +276,8 @@ export default function ContabilitaPage() {
   const teams = useMemo(() => (calc ? calc.byTeam.map((t) => t.team) : []), [calc]);
   const { data: crm } = useSWR(tab === "crm" && home ? "/api/contabilita/crm" : null, fetcher, { revalidateOnFocus: false });
   const { data: log, mutate: mutateLog } = useSWR(home ? "/api/contabilita/modifiche" : null, fetcher, { revalidateOnFocus: false });
+  const { data: listsData, mutate: mutateLists } = useSWR(home ? "/api/contabilita/elenchi" : null, fetcher, { revalidateOnFocus: false });
+  const lists = listsData?.lists || null;
   const [historyFor, setHistoryFor] = useState(null); // nome persona
   const historyOf = (name) => (log?.entries || []).filter((e) => entryIsAbout(e, personKey(name)));
 
@@ -311,7 +332,7 @@ export default function ContabilitaPage() {
   const ql = q.trim().toLowerCase();
   const match = (s) => !ql || String(s || "").toLowerCase().includes(ql);
 
-  const tabs = [["persone", "Da pagare"], ["squadre", "Per squadra"], ["revenue", "Revenue e cambio"], ["crm", "Incrocio CRM"], ["registro", `Registro modifiche${log?.total ? ` · ${log.total}` : ""}`], ...(home.owner ? [["accessi", "Accessi"]] : [])];
+  const tabs = [["persone", "Da pagare"], ["squadre", "Per squadra"], ["revenue", "Revenue e cambio"], ["crm", "Incrocio CRM"], ["elenchi", "Squadre e mansioni"], ["registro", `Registro modifiche${log?.total ? ` · ${log.total}` : ""}`], ...(home.owner ? [["accessi", "Accessi"]] : [])];
 
   return (
     <div style={{ padding: "24px 16px 80px", maxWidth: 1600, margin: "0 auto" }}>
@@ -434,6 +455,7 @@ export default function ContabilitaPage() {
           <CrmCross crm={crm} lines={draft.lines} onRename={rename} />
         )}
 
+        {tab === "elenchi" && <ListsPanel lists={lists} lines={draft.lines} dirty={dirty} onSaved={() => { mutateLists(); mutateLog(); }} onReplaced={async () => { await mutateMonth(); mutateLog(); }} />}
         {tab === "registro" && (
           <div style={{ display: "grid", gap: 12 }}>
             <ChangeCheck check={log?.check} total={log?.total || 0} />
@@ -447,7 +469,7 @@ export default function ContabilitaPage() {
       </>)}
 
       <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title={editing?.isNew ? "Nuova riga" : "Modifica riga"} maxWidth={720}>
-        {editing && <LineEditor line={editing.line} revenues={draft?.revenues || []} teams={teams} onClose={() => setEditing(null)} onSave={(l) => saveLine(l, editing.isNew)} onDelete={editing.isNew ? null : () => delLine(editing.line.id)} />}
+        {editing && <LineEditor line={editing.line} revenues={draft?.revenues || []} lists={lists} onClose={() => setEditing(null)} onSave={(l) => saveLine(l, editing.isNew)} onDelete={editing.isNew ? null : () => delLine(editing.line.id)} />}
         {editing && !editing.isNew && editing.line.person && (
           <details style={{ marginTop: 14 }}>
             <summary style={{ cursor: "pointer", fontSize: 13, color: CP.textSecondary }}>Modifiche a {editing.line.person} ({historyOf(editing.line.person).length})</summary>
@@ -500,6 +522,83 @@ function ChangeCheck({ check, total }) {
   return check.ok
     ? <Notice>Registro integro: {total} {total === 1 ? "modifica" : "modifiche"}, nessuna tolta o alterata. Ogni voce è cifrata e legata alla precedente: se qualcuno ne cancella o cambia una, qui compare l&apos;avviso.</Notice>
     : <Notice danger>Attenzione, il registro non torna: {check.problems.join("; ")}.</Notice>;
+}
+
+// ── Squadre e mansioni: lo spazio dove si decidono gli elenchi ──
+function ListsPanel({ lists, lines, dirty, onSaved, onReplaced }) {
+  const [draft, setDraft] = useState(null);
+  const [adding, setAdding] = useState({});
+  const [busy, setBusy] = useState(false);
+  const [err, setErr] = useState(null);
+  useEffect(() => { if (lists) setDraft({ squads: lists.squads, roles: lists.roles, projects: lists.projects }); }, [lists]);
+  if (!lists || !draft) return <div style={{ color: CP.textMuted }}>Carico gli elenchi…</div>;
+  const changed = lists.seeded || JSON.stringify(draft) !== JSON.stringify({ squads: lists.squads, roles: lists.roles, projects: lists.projects });
+  const save = async () => {
+    setBusy(true); setErr(null);
+    try { await send("/api/contabilita/elenchi", "PUT", { lists: draft, rev: lists.rev ?? 0 }); onSaved(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  const replace = async (kind, from, to) => {
+    if (dirty) { alertDialog("Prima salva le modifiche di questo mese."); return; }
+    if (!to) return;
+    if (!(await confirmDialog({ title: `«${from}» diventa «${to}»`, message: `Cambia in tutte le righe dei compensi, in tutti i mesi. Ogni riga cambiata finisce nel registro modifiche.`, ok: "Sostituisci" }))) return;
+    setBusy(true); setErr(null);
+    try { await send("/api/contabilita/elenchi", "POST", { kind, from, to }); await onReplaced(); } catch (e) { setErr(e.message); } finally { setBusy(false); }
+  };
+  return (
+    <div style={{ display: "grid", gap: 12 }}>
+      {lists.seeded && <Notice>Questa è una proposta: le mansioni e le creator vengono dal CRM, le squadre da quelle già usate, con i nomi sistemati. Togli o aggiungi quello che vuoi e premi «Salva gli elenchi»: da lì in poi nelle righe si sceglie solo da qui.</Notice>}
+      {err && <Notice danger>{err}</Notice>}
+      <div style={{ display: "flex", gap: 8, justifyContent: "flex-end" }}>
+        {changed && <button style={btn(true)} onClick={save} disabled={busy}>{busy ? <Loader2 size={14} /> : <Check size={14} />}Salva gli elenchi</button>}
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 340px), 1fr))", gap: 12, alignItems: "start" }}>
+        {Object.entries(LIST_KINDS).map(([kind, k]) => {
+          const items = draft[kind];
+          const out = outOfList(lines, { [kind]: items }, kind);
+          const add = () => { const v = String(adding[kind] || "").trim(); if (!v || items.some((x) => sameName(x, v))) return; setDraft((d) => ({ ...d, [kind]: [...d[kind], v] })); setAdding((a) => ({ ...a, [kind]: "" })); };
+          return (
+            <section key={kind} style={{ ...card, padding: 16, display: "grid", gap: 10 }}>
+              <div>
+                <div style={{ fontSize: 16, fontWeight: 500, color: CP.textPrimary }}>{k.label} <span style={{ fontSize: 13, color: CP.textMuted, fontWeight: 400 }}>{items.length}</span></div>
+                <div style={{ fontSize: 12.5, color: CP.textMuted }}>{k.help}</div>
+              </div>
+              <div style={{ display: "grid" }}>
+                {items.map((v) => {
+                  const n = usage(lines, kind, v);
+                  return (
+                    <div key={v} style={{ display: "flex", alignItems: "center", gap: 8, padding: "5px 0", borderTop: `1px solid ${CP.borderSoft}`, fontSize: 14, color: CP.textPrimary }}>
+                      <span style={{ flex: 1 }}>{v}</span>
+                      <span style={{ fontSize: 12, color: CP.textMuted }}>{n ? `${n} ${n === 1 ? "riga" : "righe"}` : "non usata"}</span>
+                      <button title={n ? "In uso: prima sostituiscila nelle righe" : "Togli dall'elenco"} disabled={n > 0} onClick={() => setDraft((d) => ({ ...d, [kind]: d[kind].filter((x) => x !== v) }))}
+                        style={{ background: "none", border: "none", cursor: n ? "not-allowed" : "pointer", color: n ? CP.border : CP.textMuted, padding: 2 }}><Trash2 size={14} /></button>
+                    </div>
+                  );
+                })}
+              </div>
+              <div style={{ display: "flex", gap: 6 }}>
+                <input style={input} placeholder={`Nuova voce in ${k.label.toLowerCase()}`} value={adding[kind] || ""} onChange={(e) => setAdding((a) => ({ ...a, [kind]: e.target.value }))} onKeyDown={(e) => { if (e.key === "Enter") add(); }} />
+                <button style={btn()} onClick={add}><Plus size={14} />Aggiungi</button>
+              </div>
+              {out.length > 0 && (
+                <div style={{ display: "grid", gap: 6, paddingTop: 6, borderTop: `1px solid ${CP.border}` }}>
+                  <div style={{ fontSize: 12.5, color: CP.textSecondary }}>Scritti nelle righe ma non nell&apos;elenco: scegli con cosa sostituirli{lists.seeded ? " (dopo aver salvato gli elenchi)" : ""}.</div>
+                  {out.map((o) => (
+                    <div key={o.value} style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 13 }}>
+                      <span style={{ flex: 1, color: CP.textPrimary }}>{o.value} <span style={{ color: CP.textMuted }}>· {o.n} {o.n === 1 ? "riga" : "righe"}</span></span>
+                      <select style={{ ...input, width: "auto", maxWidth: 200, padding: "5px 8px", fontSize: 13 }} value="" disabled={lists.seeded || changed || busy} onChange={(e) => replace(kind, o.value, e.target.value)}>
+                        <option value="">Sostituisci con…</option>
+                        {items.map((v) => <option key={v} value={v}>{v}</option>)}
+                      </select>
+                    </div>
+                  ))}
+                </div>
+              )}
+            </section>
+          );
+        })}
+      </div>
+    </div>
+  );
 }
 
 const capWords = (s) => String(s || "").split(" ").map((w) => (w && w[0] === w[0].toLowerCase() ? w[0].toUpperCase() + w.slice(1) : w)).join(" ");
