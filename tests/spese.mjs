@@ -99,19 +99,19 @@ t("quadro: utile = netto del conto − spese", () => {
   // Sara: 2% di 100k = 2.000$ ×0,9 = 1.800 > minimo · Gio 1.500 · Lia 1.800 + 1% di 10k = 90 → 1.890
   assert.equal(oct.staffEur, 5190);
   assert.equal(oct.chatterEur, 15300);
-  // spese: Meta 2.000 + ClickUp 27.000/12 ×0,9 = 2.025
-  assert.equal(oct.speseEur, 4025);
+  // spese: Meta 2.000 al 50% dell'accordo (marketing diviso con la creator) = 1.000 + ClickUp 27.000/12 ×0,9 = 2.025
+  assert.equal(oct.speseEur, 3025);
   assert.equal(oct.netContoEur, 48600 - 5190 - 15300);
-  assert.equal(oct.utileEur, 48600 - 5190 - 15300 - 4025);
+  assert.equal(oct.utileEur, 48600 - 5190 - 15300 - 3025);
 });
 t("quadro: per creator le spese della creator pesano su di lei", () => {
   const a = oct.creators.find((c) => c.id === "team_aaaa");
-  assert.equal(a.speseEur, 2000);
-  assert.equal(a.utileEur, 45000 - 1800 - 13500 - 2000);
+  assert.equal(a.speseEur, 1000);
+  assert.equal(a.utileEur, 45000 - 1800 - 13500 - 1000);
 });
 t("quadro: mese senza cambio usa l'ultimo cambio noto per le spese", () => {
   assert.equal(q.months[1].fx, 0.9);
-  assert.equal(q.months[1].expenses.totalEur, 4025);
+  assert.equal(q.months[1].expenses.totalEur, 3025);
 });
 t("dove vanno i soldi: persone per gruppo, operatori, spese per categoria", () => {
   const f = moneyFlow(oct);
@@ -134,6 +134,38 @@ t("da sistemare: creator in perdita nell'ultimo mese chiuso", () => {
   const cheap = { ...months, "2026-10": { ...months["2026-10"], teams: { ...months["2026-10"].teams, team_bbbb: { revenueUsd: 1000, chatterUsd: 2000 } } } };
   const c = quadroChecks(config, computeQuadro(config, cheap, [], "2026-11-18"), [], "2026-11-18");
   assert.ok(c.some((x) => x.id === "loss:team_bbbb"));
+});
+
+t("marketing su un team: di default diviso con la creator secondo l'accordo", () => {
+  const x = E({ vendor: "Meta", amount: 1000, category: "Pubblicità e promozione", teamId: "team_aaaa" });
+  assert.equal(x.quotaMode, "accordo");
+  assert.equal(E({ vendor: "Meta", amount: 1000, category: "Pubblicità e promozione" }).quotaMode, "fissa"); // generale: niente creator
+  assert.equal(E({ vendor: "Avvocato", amount: 1000, category: "Consulenti e legali", teamId: "team_aaaa" }).quotaMode, "fissa");
+  assert.equal(E({ vendor: "Meta", category: "Pubblicità e promozione", teamId: "team_aaaa", quotaMode: "fissa" }).quotaMode, "fissa"); // scelta esplicita
+  const r = expenseInMonth(x, "2026-10", 1, { team_aaaa: 0.45 });
+  assert.equal(r.eur, 450); assert.equal(r.quotaUsed, 45); assert.equal(r.byDeal, true);
+  const r2 = expenseInMonth(x, "2026-10", 1, {});
+  assert.equal(r2.eur, 1000); assert.equal(r2.problems.length, 1);
+});
+t("quadro: marketing pesa per la nostra % (team A al 50%)", () => {
+  const q2 = computeQuadro(config, months, [E({ vendor: "Meta", amount: 2000, category: "Pubblicità e promozione", teamId: "team_aaaa", from: "2026-10", to: "2026-10" })], "2026-11-18");
+  const a = q2.months[0].creators.find((c) => c.id === "team_aaaa");
+  assert.equal(a.speseEur, 1000);
+  assert.equal(a.spese[0].quotaUsed, 50);
+});
+t("schede: persone del team con gli altri team su cui sono divise", () => {
+  const a = oct.creators.find((c) => c.id === "team_aaaa");
+  assert.equal(a.feePct, 0.5);
+  assert.deepEqual(a.people.map((p) => p.person), ["Sara"]);
+  assert.equal(a.chatterEur, 13500);
+});
+t("schede: tutta l'azienda + somma dei team = utile del mese", () => {
+  for (const m of q.months) {
+    const teams = m.creators.reduce((s, c) => s + c.utileEur, 0);
+    close(teams - m.company.totalEur, m.utileEur);
+  }
+  assert.ok(oct.company.people.some((p) => p.person === "Gio"));
+  assert.ok(oct.company.spese.some((l) => l.vendor === "ClickUp"));
 });
 
 function close(a, b, eps = 0.05) { assert.ok(Math.abs(a - b) <= eps, `${a} ≠ ${b}`); }

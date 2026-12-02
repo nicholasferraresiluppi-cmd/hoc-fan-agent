@@ -17,7 +17,7 @@ import { Plus, Loader2, Lock, Trash2, Check, Download } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { Modal } from "@/components/cp-style";
 import { PageHead, FilterChip, Notice, Tabs, DataTable, SectionTitle, Spiega, EmptyState, card } from "@/components/ds";
-import { computeQuadro, computeExpensesMonth, moneyFlow, quadroChecks, sanitizeExpense, CATEGORIES, CADENCES } from "@/lib/spese-core";
+import { computeQuadro, computeExpensesMonth, moneyFlow, quadroChecks, sanitizeExpense, CATEGORIES, CADENCES, MARKETING, QUOTA_MODES } from "@/lib/spese-core";
 import { activeIn } from "@/lib/split-core";
 import { describeTiers } from "@/lib/creator-deals-core";
 import { monthLabel } from "@/lib/compensi-core";
@@ -66,6 +66,140 @@ function describeDeal(d) {
 }
 const period = (x) => [x.from && `da ${monthLabel(x.from)}`, x.to && `fino a ${monthLabel(x.to)}`].filter(Boolean).join(" ");
 
+// ── Schede: un team per riquadro (02/12/2026, Nicholas: «dovrei vedere un riquadro col team completo») ──
+const SHADE = { persone: `color-mix(in srgb, ${CP.textPrimary} 62%, transparent)`, operatori: `color-mix(in srgb, ${CP.textPrimary} 38%, transparent)`, spese: `color-mix(in srgb, ${CP.textPrimary} 20%, transparent)`, resta: CP.accent };
+const Dot = ({ c }) => <span style={{ width: 8, height: 8, borderRadius: 4, background: c, display: "inline-block", flex: "none" }} />;
+const num = { fontVariantNumeric: "tabular-nums", whiteSpace: "nowrap" };
+
+/** Barra «dove finiscono 100 € che entrano»: persone, operatori, spese, quanto resta. */
+function MoneyBar({ fee, persone, operatori, spese }) {
+  const cost = persone + operatori + spese;
+  const base = Math.max(fee, cost) || 1;
+  // i costi riempiono quello che entra; se lo superano, la parte oltre è rossa (la perdita)
+  let room = Math.max(0, fee);
+  const parts = [];
+  for (const [k, v] of [["persone", persone], ["operatori", operatori], ["spese", spese]]) {
+    const inFee = Math.min(v, room); room -= inFee;
+    if (inFee > 0) parts.push([k, inFee, SHADE[k]]);
+  }
+  if (cost > fee) parts.push(["perdita", cost - Math.max(0, fee), CP.accentRed]);
+  else parts.push(["resta", fee - cost, SHADE.resta]);
+  return (
+    <div style={{ display: "flex", height: 8, borderRadius: 4, overflow: "hidden", background: CP.bg, margin: "10px 0 4px" }}>
+      {parts.map(([k, v, c]) => v > 0 && <div key={k} title={`${k}: ${eur(v)}`} style={{ width: `${(v / base) * 100}%`, background: c }} />)}
+    </div>
+  );
+}
+
+/** Una riga di costo apribile: titolo, totale e (se c'è) l'elenco sotto. */
+function CostRow({ color, label, total, children }) {
+  const head = (
+    <div style={{ display: "flex", alignItems: "center", gap: 8, padding: "6px 0", fontSize: 14, color: CP.textPrimary }}>
+      <Dot c={color} /><span style={{ flex: 1, color: total ? CP.textPrimary : CP.textMuted }}>{label}</span>{total ? <span style={num}>− {eur(total)}</span> : <span style={muted}>nessun costo</span>}
+    </div>
+  );
+  if (!children || !total) return head;
+  return (
+    <details>
+      <summary style={{ listStyle: "none", cursor: "pointer" }}>{head}</summary>
+      <div style={{ padding: "0 0 8px 16px", display: "grid", gap: 4 }}>{children}</div>
+    </details>
+  );
+}
+const SubRow = ({ left, sub, right }) => (
+  <div style={{ display: "flex", gap: 8, fontSize: 13, color: CP.textSecondary, alignItems: "baseline" }}>
+    <span style={{ flex: 1, minWidth: 0 }}>{left}{sub && <span style={muted}> · {sub}</span>}</span><span style={num}>{right}</span>
+  </div>
+);
+const personSub = (p) => [p.roles.join(", "), p.others?.length && `diviso con ${p.others.join(", ")}`].filter(Boolean).join(" · ");
+const speseSub = (l) => (l.quotaUsed < 100 ? `${l.byDeal ? "nostro " : ""}${String(l.quotaUsed).replace(".", ",")}% di ${eur(l.eurFull)}${l.byDeal ? ", il resto è della creator" : ""}` : l.what || "");
+
+function TeamCard({ c }) {
+  const speseTot = c.speseEur + c.extrasEur;
+  const restaPct = c.feeEur > 0 ? Math.round((c.utileEur / c.feeEur) * 100) : null;
+  return (
+    <div style={{ ...card, padding: "16px 18px", display: "flex", flexDirection: "column" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start" }}>
+        <div style={{ minWidth: 0 }}>
+          <div style={{ fontSize: 16, fontWeight: 500, color: CP.textPrimary }}>{c.name}</div>
+          <div style={muted}>{c.manager ? `Sales manager: ${c.manager}` : "Sales manager non indicato"}</div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <div style={muted}>Resta</div>
+          <div style={{ fontSize: 22, fontWeight: 500, ...num, color: c.utileEur < 0 ? CP.accentRed : CP.textPrimary }}>{eur(c.utileEur)}</div>
+        </div>
+      </div>
+      <div style={{ fontSize: 13, color: CP.textSecondary, marginTop: 10 }}>
+        Vende <span style={num}>{usd(c.revenueUsd)}</span> · a noi {c.feePct ? `${String(Math.round(c.feePct * 1000) / 10).replace(".", ",")}%` : "—"} → entrano <b style={{ fontWeight: 500, color: CP.textPrimary, ...num }}>{eur(c.feeEur)}</b>
+      </div>
+      <MoneyBar fee={c.feeEur} persone={c.staffEur} operatori={c.chatterEur} spese={speseTot} />
+      <div style={{ ...muted, marginBottom: 6 }}>{restaPct === null ? "Non entra niente questo mese: i costi sono tutti in perdita" : restaPct >= 0 ? `Su 100 € che entrano ne restano ${restaPct}` : `In perdita: ogni 100 € che entrano ne escono ${100 - restaPct}`}{c.problems.length > 0 && <> · <span style={{ color: CP.accentSoftText }}>{c.problems.join(", ")}</span></>}</div>
+      <div style={{ borderTop: `1px solid ${CP.border}` }}>
+        <CostRow color={SHADE.persone} label={c.people.length ? `Persone (${c.people.length})` : "Persone"} total={c.staffEur}>
+          {c.people.length ? c.people.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} />) : null}
+        </CostRow>
+        <CostRow color={SHADE.operatori} label={`Operatori in chat${c.chatterCount ? ` (${c.chatterCount})` : ""}`} total={c.chatterEur} />
+        <CostRow color={SHADE.spese} label="Spese e marketing" total={speseTot}>
+          {c.spese.length || c.extras.length ? [
+            ...c.spese.map((l) => <SubRow key={l.id} left={l.vendor} sub={speseSub(l)} right={eur(l.eur)} />),
+            ...c.extras.map((x, i) => <SubRow key={`x${i}`} left={x.label || x.what || "Extra"} sub="extra del mese" right={eur(Number(x.eur) || 0)} />),
+          ] : null}
+        </CostRow>
+      </div>
+    </div>
+  );
+}
+
+/** Tutto ciò che non sta su un team: pesa su tutta l'azienda. */
+function CompanyCard({ co }) {
+  const areas = [...new Set(co.people.map((p) => p.area))];
+  const cats = [...new Set(co.spese.map((l) => l.category))];
+  return (
+    <div style={{ ...card, padding: "16px 18px" }}>
+      <div style={{ display: "flex", justifyContent: "space-between", gap: 12, alignItems: "flex-start", flexWrap: "wrap" }}>
+        <div>
+          <div style={{ fontSize: 16, fontWeight: 500, color: CP.textPrimary }}>Tutta l&apos;azienda</div>
+          <div style={muted}>Costi che non stanno su un team: struttura, Academy, spese generali. Pesano su tutto.</div>
+        </div>
+        <div style={{ textAlign: "right" }}>
+          <div style={muted}>Costa</div>
+          <div style={{ fontSize: 22, fontWeight: 500, ...num, color: CP.textPrimary }}>− {eur(co.totalEur)}</div>
+        </div>
+      </div>
+      <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(min(100%, 320px), 1fr))", columnGap: 28, marginTop: 10 }}>
+        {areas.map((a) => {
+          const ps = co.people.filter((p) => p.area === a);
+          return (
+            <div key={a} style={{ borderTop: `1px solid ${CP.border}` }}>
+              <CostRow color={SHADE.persone} label={`Persone · ${a} (${ps.length})`} total={ps.reduce((s, p) => s + p.eur, 0)}>
+                {ps.map((p) => <SubRow key={p.person} left={p.person} sub={personSub(p)} right={eur(p.eur)} />)}
+              </CostRow>
+            </div>
+          );
+        })}
+        {cats.map((cat) => {
+          const ls = co.spese.filter((l) => l.category === cat);
+          return (
+            <div key={cat} style={{ borderTop: `1px solid ${CP.border}` }}>
+              <CostRow color={SHADE.spese} label={`${cat} (${ls.length})`} total={ls.reduce((s, l) => s + l.eur, 0)}>
+                {ls.map((l) => <SubRow key={l.id} left={l.vendor} sub={speseSub(l)} right={eur(l.eur)} />)}
+              </CostRow>
+            </div>
+          );
+        })}
+        {co.chatterEur > 0 && <div style={{ borderTop: `1px solid ${CP.border}` }}><CostRow color={SHADE.operatori} label="Operatori fuori dai team" total={co.chatterEur} /></div>}
+        {co.extrasEur > 0 && (
+          <div style={{ borderTop: `1px solid ${CP.border}` }}>
+            <CostRow color={SHADE.spese} label="Extra d'agenzia" total={co.extrasEur}>
+              {co.extras.map((x, i) => <SubRow key={i} left={x.label || x.what || "Extra"} right={eur(Number(x.eur) || 0)} />)}
+            </CostRow>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
 // ── Editor di una spesa ──────────────────────────────────────────────────────
 function ExpenseEditor({ item, teams, onSave, onDelete, onClose }) {
   const [x, setX] = useState(() => ({ currency: "EUR", cadence: "mese", category: CATEGORIES[0], quota: 100, teamId: "", confirmed: false, ...item }));
@@ -98,15 +232,22 @@ function ExpenseEditor({ item, teams, onSave, onDelete, onClose }) {
       <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(180px, 1fr))", gap: 10 }}>
         <Field label="Su chi pesa">
           <select style={input} value={x.teamId || ""} onChange={(e) => set("teamId", e.target.value)}>
-            <option value="">Generale (nessuna creator)</option>
+            <option value="">Tutta l&apos;azienda (nessun team)</option>
             {teams.filter((t) => t.creator).map((t) => <option key={t.id} value={t.id}>{t.name}</option>)}
           </select>
         </Field>
-        <Field label="Quota dello split (%)"><input style={input} inputMode="decimal" value={x.quota ?? 100} onChange={(e) => set("quota", e.target.value)} /></Field>
+        {x.teamId && (
+          <Field label="Come si divide">
+            <select style={input} value={x.quotaMode || (x.category === MARKETING ? "accordo" : "fissa")} onChange={(e) => set("quotaMode", e.target.value)}>
+              {Object.entries(QUOTA_MODES).map(([k, v]) => <option key={k} value={k}>{v}</option>)}
+            </select>
+          </Field>
+        )}
+        {!(x.teamId && (x.quotaMode || (x.category === MARKETING ? "accordo" : "fissa")) === "accordo") && <Field label="Quota dello split (%)"><input style={input} inputMode="decimal" value={x.quota ?? 100} onChange={(e) => set("quota", e.target.value)} /></Field>}
         <Field label="Società"><input style={input} placeholder="es. Superbia" value={x.company || ""} onChange={(e) => set("company", e.target.value)} /></Field>
         <Field label="Chi la paga"><input style={input} placeholder="es. carta ····0442, Asja" value={x.payer || ""} onChange={(e) => set("payer", e.target.value)} /></Field>
       </div>
-      <div style={muted}>Quota: una spesa in comune con tutta HOC (es. ClickUp) pesa sul tuo split solo per la parte tua.</div>
+      <div style={muted}>Quota: una spesa in comune con tutta HOC (es. ClickUp) pesa sul tuo split solo per la parte tua. «Divisa con la creator»: pesa per la nostra percentuale dell&apos;accordo di quel mese, il resto è della creator (di solito il marketing).</div>
       <Field label="Da dove viene (ricevuta, fattura…)"><input style={input} value={x.source || ""} onChange={(e) => set("source", e.target.value)} /></Field>
       <Field label="Nota"><textarea style={{ ...input, minHeight: 50 }} value={x.note || ""} onChange={(e) => set("note", e.target.value)} /></Field>
       <label style={{ display: "flex", gap: 8, alignItems: "center", fontSize: 14, color: CP.textPrimary }}>
@@ -243,7 +384,7 @@ export default function QuadroPage() {
             <div style={{ fontSize: 13, opacity: 0.65 }}>Utile di {monthLabel(qm.month)}{qm.partial ? " (mese in corso, fino a oggi)" : ""}</div>
             <div style={{ fontSize: 44, fontWeight: 500, letterSpacing: "-0.02em", lineHeight: 1.1, fontVariantNumeric: "tabular-nums" }}>{eur(qm.utileEur)}</div>
             <div style={{ fontSize: 13, opacity: 0.75, marginTop: 4 }}>
-              Su 100 € che entrano ne restano {qm.marginPct === null ? "—" : Math.round(qm.marginPct * 100)}
+              {qm.marginPct === null ? "Non entra niente" : qm.marginPct >= 0 ? `Su 100 € che entrano ne restano ${Math.round(qm.marginPct * 100)}` : `In perdita: ogni 100 € che entrano ne escono ${100 - Math.round(qm.marginPct * 100)}`}
               {delta !== null && ` · ${delta >= 0 ? "+" : "−"}${eur(Math.abs(delta))} su ${monthLabel(prev.month)}`}
             </div>
           </div>
@@ -260,13 +401,35 @@ export default function QuadroPage() {
           <Spiega>
             <div><b style={{ fontWeight: 500 }}>Entra a HOC</b> = venduto netto di ogni creator (dopo la quota OnlyFans) × la percentuale del suo accordo, in euro al cambio del mese.</div>
             <div><b style={{ fontWeight: 500 }}>Persone</b> = gli accordi del Conto dello split (sales manager, social, formazione, struttura). <b style={{ fontWeight: 500 }}>Operatori</b> = le buste CreatorsPro del mese.</div>
-            <div><b style={{ fontWeight: 500 }}>Spese</b> = il registro spese: le mensili pesano intere, le annuali un dodicesimo al mese, le una tantum nel loro mese; quelle in comune con tutta HOC solo per la quota del tuo split.</div>
+            <div><b style={{ fontWeight: 500 }}>Spese</b> = il registro spese: le mensili pesano intere, le annuali un dodicesimo al mese, le una tantum nel loro mese; quelle in comune con tutta HOC solo per la quota del tuo split. Il marketing di una creator si divide con lei: pesa per la nostra percentuale dell&apos;accordo.</div>
+            <div><b style={{ fontWeight: 500 }}>Team per team</b>: ogni creator con chi lavora su di lei e le sue spese. Chi lavora su più team è diviso tra quei team. Tutto il resto (struttura, Academy, spese generali) sta in «Tutta l&apos;azienda».</div>
             <div>Prima dei costi societari non ancora registrati (commercialista, fiduciari, struttura): finché non sono nel registro, l&apos;utile è più alto del vero.</div>
           </Spiega>
           {expMonth.toConfirm > 0 && <span style={muted}>{expMonth.toConfirm} spese di questo mese sono ancora da confermare.</span>}
         </div>
         {qm.partial && <Notice>Mese in corso: il venduto e le buste degli operatori arrivano fino a oggi, mentre i fissi delle persone e le spese mensili contano già il mese intero. L&apos;utile vero si legge a mese chiuso.</Notice>}
         {qm.problems > 0 && <Notice danger>{qm.problems} creator con dati mancanti in questo mese (venduto, cambio o accordo): contano zero finché non si completano nel Conto dello split.</Notice>}
+
+        <SectionTitle aside="dal team che lascia di più a quello che lascia di meno · apri una riga per vedere chi c'è sotto">Team per team</SectionTitle>
+        <div style={{ display: "grid", gridTemplateColumns: "repeat(auto-fill, minmax(min(100%, 380px), 1fr))", gap: 12, alignItems: "start" }}>
+          {qm.creators.map((c) => <TeamCard key={c.id} c={c} />)}
+        </div>
+        <div style={{ height: 12 }} />
+        <CompanyCard co={qm.company} />
+        {(() => {
+          const teams = qm.creators.reduce((s, c) => s + c.utileEur, 0);
+          return (
+            <div style={{ display: "flex", gap: 10, alignItems: "baseline", flexWrap: "wrap", fontSize: 14, color: CP.textSecondary, padding: "12px 4px 0", ...num }}>
+              <span>Resta dai team <b style={{ fontWeight: 500, color: CP.textPrimary }}>{eur(teams)}</b></span>
+              <span>− tutta l&apos;azienda <b style={{ fontWeight: 500, color: CP.textPrimary }}>{eur(qm.company.totalEur)}</b></span>
+              <span>= utile del mese <b style={{ fontWeight: 500, ...(qm.utileEur < 0 ? { color: CP.accentRed } : { color: CP.textPrimary }) }}>{eur(qm.utileEur)}</b></span>
+            </div>
+          );
+        })()}
+        <div style={{ ...muted, display: "flex", gap: 14, flexWrap: "wrap", padding: "8px 4px 0" }}>
+          {[["persone", "Persone"], ["operatori", "Operatori in chat"], ["spese", "Spese e marketing"], ["resta", "Resta"]].map(([k, l]) => <span key={k} style={{ display: "inline-flex", gap: 6, alignItems: "center" }}><Dot c={SHADE[k]} />{l}</span>)}
+        </div>
+        <Gap />
 
         <SectionTitle aside="ogni riga è un mese del conto">Mese per mese</SectionTitle>
         <DataTable
@@ -300,24 +463,6 @@ export default function QuadroPage() {
         />
         <Gap />
 
-        <SectionTitle aside="ordinate per quanto resta; le spese generali non sono divise sulle creator">Per creator</SectionTitle>
-        <DataTable
-          minWidth={820}
-          rows={qm.creators}
-          columns={[
-            { key: "name", label: "Creator", render: (r) => <span>{r.name}{r.manager && <span style={muted}> · {r.manager.split(" ")[0]}</span>}</span> },
-            { key: "revenueUsd", label: "Venduto", align: "right", render: (r) => usd(r.revenueUsd) },
-            { key: "feeEur", label: "Entra a HOC", align: "right", render: (r) => eur(r.feeEur) },
-            { key: "costEur", label: "Costa", align: "right", render: (r) => eur(r.costEur) },
-            { key: "speseEur", label: "di cui spese", align: "right", render: (r) => (r.speseEur ? eur(r.speseEur) : "") },
-            { key: "utileEur", label: "Resta", align: "right", render: (r) => <strong style={{ fontWeight: 500, ...neg(r.utileEur) }}>{eur(r.utileEur)}</strong> },
-            { key: "pct", label: "%", align: "right", sort: (r) => (r.feeEur > 0 ? r.utileEur / r.feeEur : -Infinity), render: (r) => (r.problems.length ? <Pill tone={CP.accentSoftText}>dati mancanti</Pill> : pctOf(r.feeEur > 0 ? r.utileEur / r.feeEur : null)) },
-          ]}
-        />
-        {(() => {
-          const gen = qm.calc.teams.filter((t) => !t.creator).reduce((s, t) => s + t.costEur, 0) + qm.calc.orphans.reduce((s, d) => s + d.cost.eur, 0) + (qm.expenses.byTeam[""] || 0) + qm.calc.agencyExtras.reduce((s, x) => s + Number(x.eur || 0), 0);
-          return <div style={{ ...muted, marginTop: 6 }}>Costi che non stanno su nessuna creator (struttura, Academy, spese generali): {eur(gen)}.</div>;
-        })()}
       </>)}
 
       {tab === "spese" && (<>
@@ -351,7 +496,7 @@ export default function QuadroPage() {
                 columns={[
                   { key: "vendor", label: "Fornitore", render: (r) => <div><div>{r.vendor}</div>{r.what && <div style={muted}>{r.what}</div>}</div> },
                   { key: "amount", label: "Importo", align: "right", render: (r) => (r.amount ? <span>{money(r.amount, r.currency)} <span style={muted}>{CADENCES[r.cadence]}</span></span> : <span style={{ color: CP.accentSoftText }}>importo da inserire</span>) },
-                  { key: "teamId", label: "Su chi", sort: (r) => teamName(r.teamId), render: (r) => <span style={{ fontSize: 13 }}>{r.teamId ? teamName(r.teamId) : "generale"}{r.quota < 100 && <span style={muted}> · quota {String(r.quota).replace(".", ",")}%</span>}</span> },
+                  { key: "teamId", label: "Su chi", sort: (r) => teamName(r.teamId), render: (r) => <span style={{ fontSize: 13 }}>{r.teamId ? teamName(r.teamId) : "tutta l'azienda"}{r.teamId && r.quotaMode === "accordo" ? <span style={muted}> · divisa con la creator</span> : r.quota < 100 && <span style={muted}> · quota {String(r.quota).replace(".", ",")}%</span>}</span> },
                   { key: "period", label: "Quando", sortable: false, render: (r) => <span style={muted}>{r.cadence === "una_tantum" ? (r.from ? monthLabel(r.from) : "mese mancante") : period(r) || "sempre"}</span> },
                   { key: "month", label: "Questo mese", align: "right", sort: (r) => lineOf(r)?.eur || 0, render: (r) => (lineOf(r) ? eur(lineOf(r).eur) : <span style={muted}>—</span>) },
                   { key: "confirmed", label: "Stato", sort: (r) => (r.confirmed ? 1 : 0), render: (r) => (r.confirmed ? <Pill tone={CP.accentGreen}>verificata</Pill> : <Pill tone={CP.accentSoftText}>da confermare</Pill>) },
