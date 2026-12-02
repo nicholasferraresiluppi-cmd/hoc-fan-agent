@@ -489,6 +489,13 @@ export function cleanSubscription(sub) {
   return { endpoint: u.toString(), keys: { p256dh, auth } };
 }
 
+/** Il telefono dell'app «House of Creators»: token APNs (esadecimale) e ambiente. Niente altro dal telefono. */
+export function cleanAppDevice(dev) {
+  const token = String(dev?.token || "").toLowerCase();
+  if (!/^[a-f0-9]{64,200}$/.test(token)) return null;
+  return { token, env: dev?.env === "sandbox" ? "sandbox" : "production" };
+}
+
 /** Vista per la modella: solo ciò che le serve (niente chi l'ha creata, niente note interne). */
 export function publicShots(rec, files = []) {
   return (rec?.shots || []).map((s, i) => {

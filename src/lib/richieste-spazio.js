@@ -6,16 +6,18 @@
  *   richieste:spazio:{token}    { key, name, at }  il token (16 byte casuali) È l'auth, come /richiesta
  *   richieste:spazio-di:{key}   token della creator (key = nome senza accenti)
  *   richieste:spazio-meta:{key} HASH openedAt, lastSeenAt
- *   richieste:push:{key}        HASH id → { endpoint, keys, at } i telefoni che hanno detto sì
+ *   richieste:push:{key}        HASH id → { endpoint, keys, at } i telefoni che hanno detto sì (browser)
+ *                               oppure { app: true, token, env, at } (app «House of Creators», avvisi Apple, 02/12/2026)
  *   richieste:vapid             chiavi di firma degli avvisi (nate al primo uso)
  *
  * «Cambia link» fa un token nuovo, spegne il vecchio e dimentica i telefoni.
  */
 import { kv } from "@vercel/kv";
 import { createHash, randomBytes } from "node:crypto";
-import { TOKEN_RE, creatorKey, modelHome, cleanSubscription, pushText } from "./richieste-core.js";
+import { TOKEN_RE, creatorKey, modelHome, cleanSubscription, cleanAppDevice, pushText } from "./richieste-core.js";
 import { listRequests } from "./richieste.js";
 import { newVapidKeys, pushTo } from "./web-push.js";
+import { apnsTo } from "./apns.js";
 
 const K = {
   space: (t) => `richieste:spazio:${t}`,
@@ -91,38 +93,44 @@ async function vapidKeys() {
   return parse(await kv.get(K.vapid));
 }
 const subId = (endpoint) => createHash("sha256").update(endpoint).digest("hex").slice(0, 16);
+const appId = (t) => `app-${createHash("sha256").update(t).digest("hex").slice(0, 16)}`;
 
-/** `again` = la pagina ripete un'iscrizione già accesa: nessun avviso di prova. */
-export async function subscribe(token, sub, { again = false } = {}, now = Date.now()) {
+/**
+ * Accende gli avvisi su un telefono: `sub` = iscrizione del browser, oppure `app` = { token, env } dall'app.
+ * `again` = si ripete un'iscrizione già accesa: nessun avviso di prova.
+ */
+export async function subscribe(token, sub, { again = false, app = null } = {}, now = Date.now()) {
   const sp = await getSpace(token);
   if (!sp) return { ok: false, status: 404, error: "Link non valido." };
-  const clean = cleanSubscription(sub);
-  if (!clean) return { ok: false, status: 422, error: "Questo telefono non dà un indirizzo per gli avvisi." };
-  const id = subId(clean.endpoint);
+  const dev = app ? cleanAppDevice(app) : null;
+  const clean = dev ? null : cleanSubscription(sub);
+  if (!dev && !clean) return { ok: false, status: 422, error: "Questo telefono non dà un indirizzo per gli avvisi." };
+  const id = dev ? appId(dev.token) : subId(clean.endpoint);
   const all = (await kv.hgetall(K.push(sp.key))) || {};
   if (!all[id] && Object.keys(all).length >= MAX_PHONES) {
     // si tiene il più recente: chi cambia telefono non resta fuori
     const oldest = Object.entries(all).sort((a, b) => (parse(a[1])?.at || 0) - (parse(b[1])?.at || 0))[0];
     await kv.hdel(K.push(sp.key), oldest[0]);
   }
-  await kv.hset(K.push(sp.key), { [id]: JSON.stringify({ ...clean, at: now }) });
+  await kv.hset(K.push(sp.key), { [id]: JSON.stringify(dev ? { app: true, ...dev, at: now } : { ...clean, at: now }) });
   if (again) return { ok: true };
   return { ok: true, welcome: await sendTo(sp.key, { ...pushText("hello"), url: `/riprese/${sp.token}`, tag: "ciao" }, id) };
 }
 
-export async function unsubscribe(token, endpoint) {
+export async function unsubscribe(token, endpoint, app = null) {
   const sp = await getSpace(token);
   if (!sp) return { ok: false, status: 404, error: "Link non valido." };
-  await kv.hdel(K.push(sp.key), subId(String(endpoint || "")));
+  const dev = app ? cleanAppDevice(app) : null;
+  await kv.hdel(K.push(sp.key), dev ? appId(dev.token) : subId(String(endpoint || "")));
   return { ok: true };
 }
 
 async function sendTo(key, payload, onlyId) {
-  const all = Object.entries((await kv.hgetall(K.push(key))) || {}).map(([id, v]) => [id, parse(v)]).filter(([id, s]) => s?.endpoint && (!onlyId || id === onlyId));
+  const all = Object.entries((await kv.hgetall(K.push(key))) || {}).map(([id, v]) => [id, parse(v)]).filter(([id, s]) => (s?.endpoint || s?.app) && (!onlyId || id === onlyId));
   if (!all.length) return { phones: 0, sent: 0 };
-  const keys = await vapidKeys();
+  const keys = all.some(([, s]) => s.endpoint) ? await vapidKeys() : null;
   const out = await Promise.all(all.map(async ([id, s]) => {
-    const r = await pushTo(s, payload, keys, { subject: SUBJECT });
+    const r = s.app ? await apnsTo(s, payload) : await pushTo(s, payload, keys, { subject: SUBJECT });
     if (r.gone) await kv.hdel(K.push(key), id).catch(() => {});
     return r;
   }));

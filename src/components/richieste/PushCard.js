@@ -6,6 +6,7 @@
  */
 import { useEffect, useState } from "react";
 import { inAppBrowser } from "@/lib/richieste-queue";
+import { inCreatorApp, appState, askApp, onAppChange } from "@/lib/richieste-app";
 
 const SW = "/sw-riprese.js", SCOPE = "/riprese/";
 const isIOS = () => /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === "MacIntel" && navigator.maxTouchPoints > 1);
@@ -22,6 +23,60 @@ async function post(api, method, body) {
 }
 
 export function PushCard({ api, vapid, preview }) {
+  const [app, setApp] = useState(false);
+  useEffect(() => { setApp(inCreatorApp()); }, []);
+  if (app) return <AppPushCard api={api} preview={preview} />;
+  return <WebPushCard api={api} vapid={vapid} preview={preview} />;
+}
+
+/**
+ * Dentro l'app «House of Creators» (02/12/2026): gli avvisi sono quelli di Apple. Il permesso lo chiede
+ * l'app; la pagina registra il telefono sul link della creator (così «Cambia link» li spegne come gli altri).
+ */
+function AppPushCard({ api, preview }) {
+  const [st, setSt] = useState(() => appState() || { push: "unknown" });
+  const [busy, setBusy] = useState(false);
+  const [msg, setMsg] = useState(null);
+  const saved = useState(() => new Set())[0];
+
+  useEffect(() => onAppChange((next) => { setSt(next); setBusy(false); }), []);
+  useEffect(() => {
+    // il telefono si registra (o si ripete) a ogni apertura: Apple può cambiarne l'indirizzo
+    const d = st.device;
+    if (preview || st.push !== "on" || !d?.token || saved.has(d.token)) return;
+    saved.add(d.token);
+    const first = (() => { try { return localStorage.getItem("ric-app-push") !== d.token; } catch { return true; } })();
+    post(api, "POST", { app: d, again: !first })
+      .then((r) => {
+        try { localStorage.setItem("ric-app-push", d.token); } catch { /* si riproverà */ }
+        if (first) setMsg(r.welcome?.sent ? "Ti abbiamo mandato un avviso di prova." : null);
+      })
+      .catch((e) => { saved.delete(d.token); setMsg(e.message); });
+  }, [api, preview, st, saved]);
+
+  if (st.push === "on") return <div className="card push on small"><span><strong>✓ Avvisi accesi.</strong> {msg || "Ti scriviamo quando ci sono riprese nuove o qualcosa da rifare."}</span></div>;
+  if (st.push === "denied") return (
+    <div className="card push small">
+      <strong>Gli avvisi sono spenti</strong>
+      <span className="muted">Per riaverli accendi le notifiche di House of Creators nelle impostazioni del telefono.</span>
+      <button className="btn ghost" onClick={() => askApp("settings")}>Apri le impostazioni</button>
+    </div>
+  );
+  return (
+    <div className="card push">
+      <strong>Vuoi sapere quando c&apos;è qualcosa di nuovo?</strong>
+      <span className="small muted">Un avviso sul telefono quando ci sono riprese da girare o qualcosa da rifare. Nient&apos;altro.</span>
+      <button className="btn" disabled={busy} onClick={() => {
+        if (preview) { setMsg("Nell'anteprima non si accendono: è la pagina di lei."); return; }
+        setBusy(true); setMsg(null);
+        if (!askApp("push")) { setBusy(false); setMsg("Aggiorna l'app e riprova."); }
+      }}>{busy ? "Un attimo…" : "Accendi gli avvisi"}</button>
+      {msg && <span className="small" role="status">{msg}</span>}
+    </div>
+  );
+}
+
+function WebPushCard({ api, vapid, preview }) {
   const [st, setSt] = useState("loading"); // loading | hidden | home | off | on | denied
   const [busy, setBusy] = useState(false);
   const [msg, setMsg] = useState(null);
