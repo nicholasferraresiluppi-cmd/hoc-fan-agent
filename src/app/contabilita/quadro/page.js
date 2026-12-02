@@ -478,7 +478,7 @@ export default function QuadroPage() {
           <div>
             <div style={{ fontSize: 13, color: CP.textSecondary }}>Spese di {monthLabel(qm?.month || today.slice(0, 7))}</div>
             <div style={{ fontSize: 32, fontWeight: 500, fontVariantNumeric: "tabular-nums", color: CP.textPrimary }}>{eur(expMonth.totalEur)}</div>
-            <div style={muted}>{items.length} voci nel registro · {expMonth.lines.length} pesano su questo mese · {expMonth.toConfirm} da confermare</div>
+            <div style={muted}>{expMonth.lines.length} spese su questo mese · {expMonth.toConfirm} da confermare · {items.length} in tutto nel registro</div>
           </div>
           <button style={btn(true)} onClick={() => setEdit({ item: { vendor: "", what: "", amount: "", from: null, to: null, note: "", source: "", company: "", payer: "" }, isNew: true })}><Plus size={14} />Aggiungi spesa</button>
         </div>
@@ -488,14 +488,13 @@ export default function QuadroPage() {
         </Spiega>
         <div style={{ height: 10 }} />
         {items.length === 0 && <EmptyState title="Registro vuoto">Aggiungi la prima spesa.</EmptyState>}
-        {CATEGORIES.map((cat) => {
-          const rows = items.filter((x) => x.category === cat);
-          if (!rows.length) return null;
+        {(() => {
+          // 02/12/2026 (Nicholas: «perché sulle spese di novembre vedo anche Ceartas di settembre?»): qui solo le
+          // spese che valgono nel mese scelto; quelle di altri mesi, finite o non ancora partite stanno chiuse in fondo.
+          const curM = qm?.month || today.slice(0, 7);
+          const inMonth = (x) => (x.cadence === "una_tantum" ? !x.from || x.from === curM : activeIn(x, curM));
           const lineOf = (x) => expMonth.lines.find((l) => l.id === x.id);
-          const tot = rows.reduce((s, x) => s + (lineOf(x)?.eur || 0), 0);
-          return (
-            <div key={cat} style={{ marginBottom: 18 }}>
-              <SectionTitle aside={`${eur(tot)} nel mese`}>{cat}</SectionTitle>
+          const table = (rows) => (
               <DataTable
                 minWidth={820}
                 rows={rows}
@@ -510,9 +509,30 @@ export default function QuadroPage() {
                   { key: "confirmed", label: "Stato", sort: (r) => (r.confirmed ? 1 : 0), render: (r) => (r.confirmed ? <Pill tone={CP.accentGreen}>verificata</Pill> : <Pill tone={CP.accentSoftText}>da confermare</Pill>) },
                 ]}
               />
-            </div>
           );
-        })}
+          const here = items.filter(inMonth);
+          const other = items.filter((x) => !inMonth(x));
+          return (<>
+            {items.length > 0 && here.length === 0 && <EmptyState title={`Nessuna spesa in ${monthLabel(curM)}`}>Le spese del registro valgono in altri mesi: le trovi in fondo.</EmptyState>}
+            {CATEGORIES.map((cat) => {
+              const rows = here.filter((x) => x.category === cat);
+              if (!rows.length) return null;
+              const tot = rows.reduce((s, x) => s + (lineOf(x)?.eur || 0), 0);
+              return (
+                <div key={cat} style={{ marginBottom: 18 }}>
+                  <SectionTitle aside={`${eur(tot)} nel mese`}>{cat}</SectionTitle>
+                  {table(rows)}
+                </div>
+              );
+            })}
+            {other.length > 0 && (
+              <details style={{ marginTop: 6 }}>
+                <summary style={{ cursor: "pointer", fontSize: 14, color: CP.textSecondary, padding: "6px 0" }}>Non pesano su {monthLabel(curM)} ({other.length}): spese di altri mesi, finite o non ancora partite</summary>
+                <div style={{ marginTop: 8 }}>{table(other)}</div>
+              </details>
+            )}
+          </>);
+        })()}
       </>)}
 
       {tab === "accordi" && (<>
