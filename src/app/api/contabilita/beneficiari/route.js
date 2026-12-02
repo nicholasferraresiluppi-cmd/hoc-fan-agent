@@ -6,6 +6,8 @@
  */
 import { requireAccounting, audit } from "@/lib/compensi-access";
 import { getPayees, savePayee } from "@/lib/compensi";
+import { logChanges } from "@/lib/acct-changes";
+import { diffPayee } from "@/lib/acct-changes-core";
 import { personKey } from "@/lib/compensi-core";
 
 export const runtime = "nodejs";
@@ -29,7 +31,9 @@ export async function PUT(request) {
   const body = await request.json().catch(() => null);
   if (!body?.person) return Response.json({ error: "persona mancante" }, { status: 400, headers: NS });
   try {
+    const prev = (await getPayees()).byKey[personKey(body.person)] || null;
     const payee = await savePayee(body.person, body.payee || {}, { by: az.userId });
+    await logChanges(diffPayee(prev, payee, body.person), az.userId);
     await audit(az.userId, "dati di pagamento modificati", { person: personKey(body.person) });
     return Response.json({ payee }, { headers: NS });
   } catch (e) {

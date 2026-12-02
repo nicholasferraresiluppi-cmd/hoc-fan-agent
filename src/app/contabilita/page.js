@@ -21,6 +21,7 @@ import { Modal } from "@/components/cp-style";
 import { PageHead, FilterChip, Notice, DataTable, SectionTitle, Metric, card, Tabs } from "@/components/ds";
 import { computeMonth, monthLabel, nextMonthId, personKey, normalizeTiers, namesMatch } from "@/lib/compensi-core";
 import { confirmDialog, alertDialog } from "@/components/AppDialogs";
+import { entryIsAbout } from "@/lib/acct-changes-core";
 
 const fetcher = async (url) => {
   const r = await fetch(url, { cache: "no-store" });
@@ -255,6 +256,9 @@ export default function ContabilitaPage() {
   const calc = useMemo(() => (draft ? computeMonth(draft) : null), [draft]);
   const teams = useMemo(() => (calc ? calc.byTeam.map((t) => t.team) : []), [calc]);
   const { data: crm } = useSWR(tab === "crm" && home ? "/api/contabilita/crm" : null, fetcher, { revalidateOnFocus: false });
+  const { data: log, mutate: mutateLog } = useSWR(home ? "/api/contabilita/modifiche" : null, fetcher, { revalidateOnFocus: false });
+  const [historyFor, setHistoryFor] = useState(null); // nome persona
+  const historyOf = (name) => (log?.entries || []).filter((e) => entryIsAbout(e, personKey(name)));
 
   useEffect(() => {
     if (!dirty) return;
@@ -280,7 +284,7 @@ export default function ContabilitaPage() {
     setSaving(true); setSaveErr(null);
     try {
       const r = await send(`/api/contabilita/mese?m=${month}`, "PUT", { doc: draft, rev: draft.rev ?? null });
-      setDraft(r.doc); setDirty(false); mutateMonth({ ...md, doc: r.doc }, { revalidate: false });
+      setDraft(r.doc); setDirty(false); mutateMonth({ ...md, doc: r.doc }, { revalidate: false }); mutateLog();
     } catch (e) { setSaveErr(e.message); } finally { setSaving(false); }
   };
   const newMonth = async () => {
@@ -297,12 +301,17 @@ export default function ContabilitaPage() {
   const setPaidPerson = (key, paid) => update((d) => ({ ...d, lines: d.lines.map((l) => (personKey(l.person) === key ? { ...l, paid } : l)) }));
   const saveLine = (l, isNew) => { update((d) => ({ ...d, lines: isNew ? [...d.lines, { ...l, id: l.id || `l_${Math.random().toString(16).slice(2, 14)}` }] : d.lines.map((x) => (x.id === l.id ? l : x)) })); setEditing(null); };
   const delLine = async (id) => { if (!(await confirmDialog({ title: "Eliminare questa riga?", ok: "Elimina", danger: true }))) return; update((d) => ({ ...d, lines: d.lines.filter((x) => x.id !== id) })); setEditing(null); };
+  const rename = async (from, to) => {
+    if (dirty) { alertDialog("Prima salva le modifiche di questo mese."); return; }
+    if (!(await confirmDialog({ title: `«${from}» diventa «${to}»?`, message: "Il nome cambia nei compensi di tutti i mesi, nei dati di pagamento (l'IBAN resta suo) e negli accordi dello split. Ogni cambio finisce nel registro modifiche.", ok: "Cambia il nome" }))) return;
+    try { await send("/api/contabilita/rinomina", "POST", { from, to }); await mutateMonth(); mutateLog(); } catch (e) { alertDialog(e.message); }
+  };
   const blankLine = (team = "") => ({ id: null, team, mansione: "", person: "", projects: "", method: "fisso", fixedEur: "", rule: null, extras: [], note: "", paid: false });
 
   const ql = q.trim().toLowerCase();
   const match = (s) => !ql || String(s || "").toLowerCase().includes(ql);
 
-  const tabs = [["persone", "Da pagare"], ["squadre", "Per squadra"], ["revenue", "Revenue e cambio"], ["crm", "Incrocio CRM"], ...(home.owner ? [["accessi", "Accessi"]] : [])];
+  const tabs = [["persone", "Da pagare"], ["squadre", "Per squadra"], ["revenue", "Revenue e cambio"], ["crm", "Incrocio CRM"], ["registro", `Registro modifiche${log?.total ? ` · ${log.total}` : ""}`], ...(home.owner ? [["accessi", "Accessi"]] : [])];
 
   return (
     <div style={{ padding: "24px 16px 80px", maxWidth: 1600, margin: "0 auto" }}>
@@ -338,7 +347,7 @@ export default function ContabilitaPage() {
         {draft.importedFrom && <Notice>Importato da {draft.importedFrom}. Le righe sono quelle del foglio così com'erano; le regole di gamification trovate nel foglio «Calcolo» sono allegate alle righe dei sales manager come proposta da confermare.</Notice>}
 
         <Tabs items={tabs} value={tab} onChange={setTab}
-          aside={(tab === "persone" || tab === "squadre") ? <input style={{ ...input, maxWidth: 240 }} placeholder="Cerca persona, squadra, mansione" value={q} onChange={(e) => setQ(e.target.value)} /> : null} />
+          aside={(tab === "persone" || tab === "squadre" || tab === "registro") ? <input style={{ ...input, maxWidth: 240 }} placeholder="Cerca persona, squadra, mansione" value={q} onChange={(e) => setQ(e.target.value)} /> : null} />
 
         {tab === "persone" && (
           <DataTable
@@ -355,6 +364,7 @@ export default function ContabilitaPage() {
                   {r.pay?.accounts?.length ? r.pay.accounts.map((a) => a.iban || a.label).join(" + ") : "Aggiungi dati"}
                 </button>) },
               { key: "paid", label: "Pagato", sort: (r) => (r.paid ? 1 : 0), render: (r) => <input type="checkbox" checked={r.paid} onChange={(e) => setPaidPerson(r.key, e.target.checked)} aria-label={`Pagato ${r.person}`} /> },
+              { key: "history", label: "Modifiche", align: "right", sort: (r) => historyOf(r.person).length, render: (r) => { const n = historyOf(r.person).length; return <button style={{ ...btn(), padding: "4px 8px", fontSize: 12, color: n ? CP.textPrimary : CP.textMuted }} onClick={() => setHistoryFor(r.person)}>{n ? `${n} ${n === 1 ? "modifica" : "modifiche"}` : "nessuna"}</button>; } },
             ]}
           />
         )}
@@ -421,14 +431,32 @@ export default function ContabilitaPage() {
         )}
 
         {tab === "crm" && (
-          <CrmCross crm={crm} lines={draft.lines} />
+          <CrmCross crm={crm} lines={draft.lines} onRename={rename} />
         )}
 
+        {tab === "registro" && (
+          <div style={{ display: "grid", gap: 12 }}>
+            <ChangeCheck check={log?.check} total={log?.total || 0} />
+            <section style={{ ...card, padding: "6px 16px 10px" }}>
+              <ChangeList entries={log ? log.entries.filter((e) => !ql || [e.person, e.what, e.area, e.byName, ...(e.changes || []).flatMap((c) => [c.label, c.from, c.to])].some(match)) : null}
+                empty={ql ? "Nessuna modifica con questa ricerca." : "Il registro parte dal 2 dicembre 2026: le modifiche di prima non sono tracciate campo per campo."} />
+            </section>
+          </div>
+        )}
         {tab === "accessi" && home.owner && <AccessPanel />}
       </>)}
 
       <Modal open={Boolean(editing)} onClose={() => setEditing(null)} title={editing?.isNew ? "Nuova riga" : "Modifica riga"} maxWidth={720}>
         {editing && <LineEditor line={editing.line} revenues={draft?.revenues || []} teams={teams} onClose={() => setEditing(null)} onSave={(l) => saveLine(l, editing.isNew)} onDelete={editing.isNew ? null : () => delLine(editing.line.id)} />}
+        {editing && !editing.isNew && editing.line.person && (
+          <details style={{ marginTop: 14 }}>
+            <summary style={{ cursor: "pointer", fontSize: 13, color: CP.textSecondary }}>Modifiche a {editing.line.person} ({historyOf(editing.line.person).length})</summary>
+            <ChangeList entries={log ? historyOf(editing.line.person) : null} showPerson={false} empty="Nessuna modifica registrata dal 2 dicembre 2026." />
+          </details>
+        )}
+      </Modal>
+      <Modal open={Boolean(historyFor)} onClose={() => setHistoryFor(null)} title={`Modifiche · ${historyFor || ""}`} maxWidth={760}>
+        {historyFor && <ChangeList entries={log ? historyOf(historyFor) : null} showPerson={false} empty="Nessuna modifica registrata per questa persona dal 2 dicembre 2026." />}
       </Modal>
       <Modal open={Boolean(payeeFor)} onClose={() => setPayeeFor(null)} title={`Dati di pagamento · ${payeeFor || ""}`} maxWidth={760}>
         {payeeFor && <PayeeEditor person={payeeFor} onClose={() => setPayeeFor(null)} onSaved={() => mutateMonth()} />}
@@ -437,7 +465,46 @@ export default function ContabilitaPage() {
   );
 }
 
-function CrmCross({ crm, lines }) {
+// ── Registro modifiche (02/12/2026, Nicholas: «le modifiche su questi fogli devono essere tracciate
+// in un registro per sicurezza, e si devono vedere con comodità sulla persona specifica») ──
+const when = (t) => new Date(t).toLocaleString("it-IT", { day: "numeric", month: "short", year: "numeric", hour: "2-digit", minute: "2-digit" });
+const KIND = { aggiunta: "aggiunta", tolta: "tolta", modificata: "modificata", evento: "" };
+export function ChangeList({ entries, showPerson = true, empty = "Nessuna modifica registrata." }) {
+  if (!entries) return <div style={{ fontSize: 13, color: CP.textMuted }}>Carico il registro…</div>;
+  if (!entries.length) return <div style={{ fontSize: 13, color: CP.textMuted }}>{empty}</div>;
+  return (
+    <div style={{ display: "grid", gap: 0 }}>
+      {entries.map((e) => (
+        <div key={e.hash} style={{ padding: "10px 0", borderTop: `1px solid ${CP.borderSoft}`, display: "grid", gap: 4 }}>
+          <div style={{ fontSize: 12, color: CP.textMuted }}>
+            {when(e.at)} · {e.byName || "?"} · {e.area}{e.ref ? ` ${e.ref}` : ""}{KIND[e.kind] ? ` · ${KIND[e.kind]}` : ""}
+          </div>
+          <div style={{ fontSize: 14, color: CP.textPrimary }}>{showPerson && e.person ? <><b style={{ fontWeight: 500 }}>{e.person}</b> · </> : null}{e.what}</div>
+          {e.changes?.length > 0 && (
+            <div style={{ display: "grid", gap: 2 }}>
+              {e.changes.map((c, i) => (
+                <div key={i} style={{ fontSize: 13, color: CP.textSecondary }}>
+                  {c.label}: <span style={{ color: CP.textMuted, textDecoration: c.from !== "—" && c.to !== "—" ? "line-through" : "none" }}>{c.from}</span> → <span style={{ color: CP.textPrimary }}>{c.to}</span>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      ))}
+    </div>
+  );
+}
+
+function ChangeCheck({ check, total }) {
+  if (!check) return null;
+  return check.ok
+    ? <Notice>Registro integro: {total} {total === 1 ? "modifica" : "modifiche"}, nessuna tolta o alterata. Ogni voce è cifrata e legata alla precedente: se qualcuno ne cancella o cambia una, qui compare l&apos;avviso.</Notice>
+    : <Notice danger>Attenzione, il registro non torna: {check.problems.join("; ")}.</Notice>;
+}
+
+const capWords = (s) => String(s || "").split(" ").map((w) => (w && w[0] === w[0].toLowerCase() ? w[0].toUpperCase() + w.slice(1) : w)).join(" ");
+
+function CrmCross({ crm, lines, onRename }) {
   if (!crm) return <div style={{ color: CP.textMuted }}>Carico il CRM…</div>;
   const payNames = [...new Map(lines.map((l) => [personKey(l.person), l.person])).values()].filter((n) => !n.startsWith("—"));
   const crmOf = (n) => crm.people.find((p) => namesMatch(p.name, n) === "esatto") || crm.people.find((p) => namesMatch(p.name, n) === "simile");
@@ -465,6 +532,7 @@ function CrmCross({ crm, lines }) {
         {different.length ? different.map(({ n, p }) => (
           <div key={n} style={{ fontSize: 13, padding: "6px 0", borderTop: `1px solid ${CP.borderSoft}`, color: CP.textSecondary }}>
             <span style={{ color: CP.textPrimary }}>{n}</span> qui · <span style={{ color: CP.textPrimary }}>{p.name}</span> nel CRM · {p.mansioni.join(", ") || "senza mansione"} · {p.progetto.join(", ") || "senza progetto"}
+            {onRename && <button style={{ ...btn(), padding: "3px 10px", fontSize: 12, marginLeft: 8 }} onClick={() => onRename(n, capWords(p.name))}>Usa «{capWords(p.name)}»</button>}
           </div>
         )) : none}
       </section>

@@ -8,7 +8,9 @@
  */
 import { requireAccounting, audit } from "@/lib/compensi-access";
 import { getMonth, saveMonth, createMonthFrom, deleteMonth, getPayees, maskIban, ConflictError } from "@/lib/compensi";
-import { isMonthId } from "@/lib/compensi-core";
+import { isMonthId, monthLabel } from "@/lib/compensi-core";
+import { logChanges } from "@/lib/acct-changes";
+import { diffCompensiMonth, eventEntry } from "@/lib/acct-changes-core";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
@@ -46,8 +48,10 @@ export async function PUT(request) {
   const body = await request.json().catch(() => null);
   if (!body?.doc) return bad("dati mancanti");
   try {
+    const prev = await getMonth(m);
     const doc = await saveMonth(m, body.doc, { by: az.userId, expectRev: body.rev ?? null });
     await audit(az.userId, "mese salvato", { month: m, rev: doc.rev, lines: doc.lines.length });
+    await logChanges(diffCompensiMonth(prev, doc), az.userId);
     return Response.json({ doc }, { headers: NS });
   } catch (e) {
     if (e instanceof ConflictError) return bad(e.message, 409);
@@ -65,6 +69,7 @@ export async function POST(request) {
   try {
     const doc = await createMonthFrom(m, from, { by: az.userId });
     await audit(az.userId, "mese creato", { month: m, from });
+    await logChanges([eventEntry("Compensi team", monthLabel(m), from ? `Mese creato copiando ${monthLabel(from)} (${doc.lines.length} righe)` : "Mese creato vuoto")], az.userId);
     return Response.json({ doc }, { headers: NS });
   } catch (e) {
     return bad(e.message || "Errore");
@@ -76,7 +81,9 @@ export async function DELETE(request) {
   if (!az.ok) return az.response;
   const m = new URL(request.url).searchParams.get("m");
   if (!isMonthId(m)) return bad("mese non valido");
+  const old = await getMonth(m);
   await deleteMonth(m);
   await audit(az.userId, "mese eliminato", { month: m });
+  await logChanges([eventEntry("Compensi team", monthLabel(m), `Mese eliminato (${old?.lines?.length || 0} righe)`)], az.userId);
   return Response.json({ ok: true }, { headers: NS });
 }
