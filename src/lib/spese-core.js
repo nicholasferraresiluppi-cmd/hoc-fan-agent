@@ -12,10 +12,19 @@
  *  - per ogni mese: mensile = importo pieno; annuale = un dodicesimo per mese (rateo: quanto costa
  *    davvero al mese, non quando esce il bonifico); una tantum = tutto nel mese di `from`.
  *  - il QUADRO di un mese = il netto del Conto (fee − persone − operatori − extra) − spese = UTILE.
+ *  - MARKETING diviso con la creator (02/12/2026, Nicholas: «le spese marketing di solito vengono
+ *    suddivise in base alla percentuale che abbiamo con la modella»): una spesa su un team con
+ *    quotaMode "accordo" pesa per la NOSTRA percentuale dell'accordo di quel mese (con gli scaglioni,
+ *    quella effettiva); il resto è della creator. Default "accordo" per «Pubblicità e promozione»
+ *    su un team, "fissa" (campo quota) per tutto il resto.
+ *  - SCHEDE PER TEAM (02/12/2026): ogni creator = un riquadro completo (vende, a noi, persone,
+ *    operatori, spese, resta); tutto ciò che non sta su una creator (Academy, MB/Finance, persone
+ *    senza team, spese generali, extra d'agenzia) = «Tutta l'azienda». Somma dei team − tutta
+ *    l'azienda = utile (testato).
  * Logica pura, testata in tests/spese.mjs.
  */
 import { computeSplitMonth, activeIn } from "./split-core.js";
-import { isMonthId, toNumber, monthLabel } from "./compensi-core.js";
+import { isMonthId, toNumber, monthLabel, normalizeTiers } from "./compensi-core.js";
 
 const round2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 const str = (v, max = 200) => String(v ?? "").slice(0, max).trim();
@@ -34,6 +43,9 @@ export const CATEGORIES = [
   "Altro",
 ];
 export const CADENCES = { mese: "ogni mese", anno: "ogni anno", una_tantum: "una volta" };
+export const MARKETING = "Pubblicità e promozione";
+/** fissa = conta il campo quota · accordo = la nostra % dell'accordo con la creator (solo su un team) */
+export const QUOTA_MODES = { fissa: "quota fissa", accordo: "divisa con la creator secondo l'accordo" };
 
 export function sanitizeExpense(x, newId) {
   const quota = x?.quota === null || x?.quota === undefined || x?.quota === "" ? 100 : toNumber(x.quota);
@@ -48,6 +60,7 @@ export function sanitizeExpense(x, newId) {
     from: optMonth(x?.from), to: optMonth(x?.to),
     teamId: okId(x?.teamId) ? x.teamId : "",                  // "" = generale (nessuna creator)
     quota: Math.min(100, Math.max(0, round2(quota))),         // % a carico dello split
+    quotaMode: Object.hasOwn(QUOTA_MODES, x?.quotaMode) ? x.quotaMode : (x?.category === MARKETING && okId(x?.teamId) ? "accordo" : "fissa"),
     company: str(x?.company, 80),                             // società che paga/intesta
     payer: str(x?.payer, 80),                                 // chi la paga in pratica (Asja, carta …)
     confirmed: Boolean(x?.confirmed),                         // false = importo o voce da confermare
@@ -60,8 +73,11 @@ export function sanitizeExpenses(items, newId) {
   return (Array.isArray(items) ? items : []).slice(0, 400).map((x) => sanitizeExpense(x, newId)).filter((x) => x.vendor || x.what);
 }
 
-/** Quanto pesa una spesa nel mese `m`, in euro, già per la quota dello split. */
-export function expenseInMonth(x, m, fx) {
+/**
+ * Quanto pesa una spesa nel mese `m`, in euro, già per la quota dello split.
+ * `teamPct` = { [teamId]: frazione dell'accordo con la creator nel mese } per le spese "accordo".
+ */
+export function expenseInMonth(x, m, fx, teamPct = {}) {
   const problems = [];
   let gross = 0;
   if (x.cadence === "una_tantum") {
@@ -73,14 +89,21 @@ export function expenseInMonth(x, m, fx) {
   if (!gross) return { eur: 0, active: false, problems };
   if (x.currency === "USD" && !(fx > 0)) problems.push("manca il cambio");
   const eurFull = x.currency === "USD" ? (fx > 0 ? gross * fx : 0) : gross;
-  return { eur: round2(eurFull * (x.quota / 100)), eurFull: round2(eurFull), active: true, problems };
+  let quotaUsed = x.quota;
+  const byDeal = x.quotaMode === "accordo" && x.teamId;
+  if (byDeal) {
+    const p = teamPct[x.teamId];
+    if (p > 0) quotaUsed = round2(p * 100);
+    else problems.push("manca la percentuale con la creator: conta la quota fissa");
+  }
+  return { eur: round2(eurFull * (quotaUsed / 100)), eurFull: round2(eurFull), quotaUsed, byDeal: Boolean(byDeal && teamPct[x.teamId] > 0), active: true, problems };
 }
 
 /** Le spese del mese, per categoria e per team. */
-export function computeExpensesMonth(items, m, fx) {
+export function computeExpensesMonth(items, m, fx, teamPct = {}) {
   const lines = [];
   for (const x of items || []) {
-    const r = expenseInMonth(x, m, fx);
+    const r = expenseInMonth(x, m, fx, teamPct);
     if (r.active) lines.push({ ...x, ...r });
   }
   const byCategory = new Map();
@@ -124,16 +147,43 @@ export function computeQuadro(config, monthDocs, expenses, today) {
     const calc = computeSplitMonth(config, { ...doc, month: m });
     const fx = calc.fx || lastFx;
     if (calc.fx) lastFx = calc.fx;
-    const exp = computeExpensesMonth(expenses, m, fx);
+    // la nostra % con ogni creator nel mese (scaglioni: quella effettiva; venduto zero: il primo scaglione)
+    const teamPct = {};
+    for (const t of calc.teams) if (t.creator) teamPct[t.id] = t.feePct > 0 ? t.feePct : normalizeTiers(t.tiers)[0]?.pct || 0;
+    const exp = computeExpensesMonth(expenses, m, fx, teamPct);
     const staffByGroup = new Map();
     for (const d of calc.deals) staffByGroup.set(roleGroup(d.role), round2((staffByGroup.get(roleGroup(d.role)) || 0) + d.cost.eur));
     const T = calc.totals;
     const utileEur = round2(T.netEur - exp.totalEur);
     // Per creator: netto del conto meno le spese che pesano su quella creator.
+    const nameOf = new Map(calc.teams.map((t) => [t.id, t.name]));
     const creators = calc.teams.filter((t) => t.creator).map((t) => {
       const speseEur = exp.byTeam[t.id] || 0;
-      return { id: t.id, name: t.name, manager: t.manager, revenueUsd: t.revenueUsd, feeEur: t.feeEur, costEur: round2(t.costEur + speseEur), speseEur, utileEur: round2(t.netEur - speseEur), problems: t.problems };
+      return {
+        id: t.id, name: t.name, manager: t.manager, revenueUsd: t.revenueUsd, feeEur: t.feeEur, costEur: round2(t.costEur + speseEur), speseEur, utileEur: round2(t.netEur - speseEur), problems: t.problems,
+        // il riquadro del team: chi c'è sotto e cosa pesa
+        feePct: teamPct[t.id] || 0,
+        staffEur: t.staffEur, chatterEur: t.chatterEur, chatterCount: (t.chatterBuste || []).length, extras: t.extras, extrasEur: t.extrasEur,
+        people: groupPeople(t.members, nameOf, t.id),
+        spese: exp.lines.filter((l) => l.teamId === t.id),
+      };
     }).sort((a, b) => b.utileEur - a.utileEur);
+    // tutta l'azienda: ciò che non sta su una creator (team di struttura, persone senza team, spese generali, extra d'agenzia)
+    const cardIds = new Set(creators.map((c) => c.id));
+    const struct = calc.teams.filter((t) => !t.creator);
+    const company = {
+      people: [
+        ...struct.flatMap((t) => groupPeople(t.members, nameOf, t.id).map((p) => ({ ...p, area: t.name }))),
+        ...groupPeople(calc.orphans.map((d) => ({ person: d.person, role: d.role, eur: d.cost.eur, share: 1, deal: d })), nameOf, "").map((p) => ({ ...p, area: "senza team" })),
+      ].sort((a, b) => b.eur - a.eur),
+      chatterEur: round2(struct.reduce((s, t) => s + t.chatterEur, 0)),
+      extras: [...calc.agencyExtras, ...struct.flatMap((t) => t.extras)],
+      spese: exp.lines.filter((l) => !cardIds.has(l.teamId)),
+    };
+    company.staffEur = round2(company.people.reduce((s, p) => s + p.eur, 0));
+    company.extrasEur = round2(company.extras.reduce((s, x) => s + toNumber(x.eur), 0));
+    company.speseEur = round2(company.spese.reduce((s, l) => s + l.eur, 0));
+    company.totalEur = round2(company.staffEur + company.chatterEur + company.extrasEur + company.speseEur - struct.reduce((s, t) => s + t.feeEur, 0));
     return {
       month: m,
       partial: m >= curMonth,
@@ -152,10 +202,25 @@ export function computeQuadro(config, monthDocs, expenses, today) {
       staffByGroup: [...staffByGroup.entries()].map(([group, eur]) => ({ group, eur })).sort((a, b) => b.eur - a.eur),
       expenses: exp,
       creators,
+      company,
       calc,
     };
   });
   return { months, missing: missingMonths(ids, curMonth) };
+}
+
+/** Le persone di un team, una riga per persona (più accordi sommati), con gli altri team su cui sono divise. */
+function groupPeople(members, nameOf, teamId) {
+  const by = new Map();
+  for (const x of members || []) {
+    const k = String(x.person || "").trim().toLowerCase() || `—${x.role}`;
+    if (!by.has(k)) by.set(k, { person: x.person || "(da assegnare)", roles: [], eur: 0, others: new Set() });
+    const p = by.get(k);
+    if (x.role && !p.roles.includes(x.role)) p.roles.push(x.role);
+    p.eur = round2(p.eur + x.eur);
+    for (const part of x.deal?.parts || []) if (part.teamId !== teamId) p.others.add(nameOf.get(part.teamId) || "?");
+  }
+  return [...by.values()].map((p) => ({ ...p, others: [...p.others] })).sort((a, b) => b.eur - a.eur);
 }
 
 /** Mesi che mancano tra il primo registrato e il mese in corso (compreso). */
