@@ -1,6 +1,6 @@
 // node tests/publisher-x.mjs — logica pura del conto publisher X.
 import assert from "node:assert/strict";
-import { isXLink, sanitizeConfig, splitDollar, rateFor, isMature, monthOf, toEnvelopes, monthPayout, monthsHistory, publisherForEmails, profilesFor, FALLBACK_FX, feeFor, DEFAULT_FEE } from "../src/lib/publisher-x-core.js";
+import { isXLink, toIsoTs, sanitizeConfig, splitDollar, rateFor, isMature, monthOf, toEnvelopes, monthPayout, monthsHistory, publisherForEmails, profilesFor, FALLBACK_FX, feeFor, DEFAULT_FEE } from "../src/lib/publisher-x-core.js";
 
 let n = 0;
 const r2 = (x) => Math.round(x * 100) / 100;
@@ -123,5 +123,30 @@ eq(hist.map((h) => h.month), ["2026-10", "2026-09"], "storico dal mese più rece
 eq(hist[0].closed, 2, "due buste chiuse in ottobre");
 eq(hist[0].totalEur, 310.8, "ottobre in euro");
 eq(hist[1].bonusEur, r2(7 * FALLBACK_FX), "settembre al cambio stimato");
+
+// 3/12/2026 — formato REALE del client BigQuery: TIMESTAMP come secondi epoch in stringa ("1.79427E9").
+// Prima il filtro `from` confrontava il testo e scartava tutti i fan (pagina publisher a 0 buste).
+eq(toIsoTs("1.78579566E9"), "2026-08-03T22:21:00.000Z", "secondi epoch in notazione esponenziale");
+eq(toIsoTs(1785795660), "2026-08-03T22:21:00.000Z", "secondi epoch numerici");
+eq(toIsoTs(1785795660000), "2026-08-03T22:21:00.000Z", "millisecondi epoch");
+eq(toIsoTs("1785795660000000"), "2026-08-03T22:21:00.000Z", "microsecondi epoch");
+eq(toIsoTs("2026-11-10T00:41:00Z"), "2026-11-10T00:41:00.000Z", "ISO resta ISO");
+eq([toIsoTs(null), toIsoTs(""), toIsoTs("boh")], [null, null, null], "illeggibile = null");
+{
+  const cfgE = sanitizeConfig({ links: [{ creatorId: 7, linkName: "X accounts", publisher: "Raf", from: "2026-11-10" }] });
+  const sec = (iso) => (Date.parse(iso) / 1000).toExponential(8).replace("e+", "E"); // "1.79427240E9", come BigQuery
+  const fansE = [
+    { creatorId: 7, linkName: "X accounts", userId: "old", subStart: sec("2026-11-09T22:00:00Z"), d30: 40 }, // prima del from: fuori
+    { creatorId: 7, linkName: "X accounts", userId: "a", subStart: sec("2026-11-10T00:41:00Z"), d30: 25 },
+    { creatorId: 7, linkName: "X accounts", userId: "b", subStart: sec("2026-10-01T10:00:00Z").replace(/0+E/, "E"), d30: 9 }, // prima: fuori
+    { creatorId: 7, linkName: "X accounts", userId: "c", subStart: sec("2026-11-20T10:00:00Z"), d30: 0 },
+  ];
+  const envE = toEnvelopes({ fans: fansE, config: cfgE, dataUntil: sec("2026-12-11T00:00:00Z") });
+  eq(envE.map((e) => e.userId), ["a", "c"], "epoch: i fan dopo il from entrano, quelli prima no");
+  ok(envE.every((e) => /^\d{4}-\d{2}-\d{2}T/.test(e.subStart)), "epoch: subStart in uscita è ISO");
+  eq(envE.map((e) => e.closed), [true, false], "epoch: dataUntil in secondi chiude la busta del 10/11 al 10/12");
+  eq(envE[0].closeMonth, "2026-12", "epoch: chiusa a dicembre");
+  ok(isMature(sec("2026-11-10T00:41:00Z"), sec("2026-12-11T00:00:00Z")), "isMature accetta i secondi epoch");
+}
 
 console.log(`publisher-x: ${n} asserzioni ok`);
