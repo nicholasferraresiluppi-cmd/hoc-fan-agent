@@ -1,6 +1,6 @@
 "use client";
 // Editor del MODELLO di onboarding (solo admin): fasi e attività, categorie dell'intervista con
-// le alternative, controlli bloccanti. Ogni salvataggio è una versione nuova; gli onboarding già
+// le alternative, scelte di lancio, controlli bloccanti. Ogni salvataggio è una versione nuova; gli onboarding già
 // in corso non cambiano finché l'AM non applica le novità.
 import { useState } from "react";
 import { Plus, Trash2, ChevronUp, ChevronDown, Check, X } from "lucide-react";
@@ -60,7 +60,7 @@ export function TemplateEditor({ levels }) {
         </section>
       )}
 
-      <Tabs value={tab} onChange={setTab} small items={[["fasi", "Fasi e attività", t.phases.length], ["categorie", "Intervista", t.categories.length], ["controlli", "Controlli bloccanti", t.checks.length], ["versioni", "Versioni", `v${data.template.version}`]]} />
+      <Tabs value={tab} onChange={setTab} small items={[["fasi", "Fasi e attività", t.phases.length], ["categorie", "Intervista", t.categories.length], ["scelte", "Scelte di lancio", (t.decisions || []).length], ["controlli", "Controlli bloccanti", t.checks.length], ["versioni", "Versioni", `v${data.template.version}`]]} />
 
       {tab === "fasi" && (
         <div style={{ display: "flex", flexDirection: "column", gap: 12 }}>
@@ -119,6 +119,39 @@ export function TemplateEditor({ levels }) {
           ))}
           {admin && <button type="button" style={{ ...BTN, marginTop: 8 }} onClick={() => set({ categories: [...t.categories, { label: "Nuova categoria", level: 0, alternative: "" }] })}><Plus size={14} />Categoria</button>}
           <style>{`@media (max-width: 760px){ .onb-cat{ grid-template-columns: minmax(0,1fr) auto !important } }`}</style>
+        </section>
+      )}
+
+      {tab === "scelte" && (
+        <section style={PANEL}>
+          <SectionTitle aside="Le domande da farsi prima di aprire il profilo">Scelte di lancio</SectionTitle>
+          {(t.decisions || []).map((d, i) => {
+            const upd = (patch) => set({ decisions: t.decisions.map((x, j) => (j === i ? { ...x, ...patch } : x)) });
+            const flag = (k, label) => (
+              <label style={{ display: "inline-flex", alignItems: "center", gap: 6, fontSize: 13, color: CP.textSecondary, minHeight: 32 }}>
+                <input type="checkbox" checked={!!d[k]} disabled={!admin} onChange={(e) => upd({ [k]: e.target.checked })} style={{ width: 18, height: 18, accentColor: CP.accent }} />{label}
+              </label>
+            );
+            return (
+              <div key={d.id || i} style={{ padding: "10px 0", borderTop: `1px solid ${CP.borderSoft}` }}>
+                <div style={{ display: "grid", gridTemplateColumns: "140px minmax(0,1fr) auto", gap: 8, alignItems: "center" }} className="onb-dec">
+                  <input value={d.group} disabled={!admin} aria-label="Gruppo" placeholder="Gruppo" onChange={(e) => upd({ group: e.target.value })} style={{ ...INPUT, minHeight: 36, padding: "6px 10px" }} />
+                  <input value={d.label} disabled={!admin} aria-label="Domanda" onChange={(e) => upd({ label: e.target.value })} style={{ ...INPUT, minHeight: 36, padding: "6px 10px" }} />
+                  {admin ? <button type="button" style={ICON} aria-label="Togli" onClick={() => set({ decisions: t.decisions.filter((_, j) => j !== i) })}><Trash2 size={15} /></button> : <span />}
+                </div>
+                <input value={(d.options || []).join(", ")} disabled={!admin} aria-label="Opzioni" placeholder="Opzioni separate da virgola (vuoto = risposta libera)"
+                  onChange={(e) => upd({ options: e.target.value.split(",").map((x) => x.trimStart()) })} style={{ ...INPUT, minHeight: 36, padding: "6px 10px", marginTop: 6 }} />
+                <input value={d.hint || ""} disabled={!admin} aria-label="Spiegazione" placeholder="Spiegazione per chi decide (facoltativa)" onChange={(e) => upd({ hint: e.target.value })} style={{ ...INPUT, minHeight: 36, padding: "6px 10px", marginTop: 6 }} />
+                <div style={{ display: "flex", gap: 16, flexWrap: "wrap", marginTop: 4 }}>
+                  {flag("required", "Blocca il lancio se manca")}
+                  {flag("multi", "Più opzioni insieme")}
+                  {flag("toCard", "Va nella scheda degli operatori")}
+                </div>
+              </div>
+            );
+          })}
+          {admin && <button type="button" style={{ ...BTN, marginTop: 8 }} onClick={() => set({ decisions: [...(t.decisions || []), { group: "Altro", label: "Nuova scelta", options: [], hint: "", required: true, toCard: false, multi: false }] })}><Plus size={14} />Scelta</button>}
+          <style>{`@media (max-width: 760px){ .onb-dec{ grid-template-columns: minmax(0,1fr) auto !important } .onb-dec > :first-child{ grid-column: 1 / -1 } }`}</style>
         </section>
       )}
 
