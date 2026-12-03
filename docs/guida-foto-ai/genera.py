@@ -43,6 +43,8 @@ T = {
         "regole_t": "Importante",
         "regole": [
             "Da sola nella foto: niente altre persone.",
+            "Sfondo il più semplice e in ordine possibile (un muro, una stanza sistemata): niente confusione dietro di te, così l'AI legge bene le forme del viso e del corpo.",
+            "Per le foto del fisico vestiti aderenti, non larghi: si devono vedere le forme.",
             "Niente filtri, niente occhiali da sole, niente che copra il viso.",
             "Foto recenti (ultimo anno) e ben nitide.",
             "Capelli in modi diversi: sciolti, raccolti, coda.",
@@ -79,6 +81,8 @@ T = {
         "regole_t": "Important",
         "regole": [
             "Only you in the photo: no other people.",
+            "Keep the background as simple and tidy as you can (a wall, a neat room): nothing busy behind you, so the AI can read the shape of your face and body.",
+            "For body photos wear fitted clothes, not baggy ones: your shape has to show.",
             "No filters, no sunglasses, nothing covering your face.",
             "Recent photos (last year), nice and sharp.",
             "Hair in different ways: down, up, ponytail.",
@@ -115,6 +119,8 @@ T = {
         "regole_t": "Importante",
         "regole": [
             "Sola en la foto: sin otras personas.",
+            "Fondo lo más simple y ordenado posible (una pared, un cuarto prolijo): nada desordenado atrás tuyo, así la AI lee bien las formas de tu cara y tu cuerpo.",
+            "Para las fotos de cuerpo, ropa ajustada, no holgada: se tienen que ver tus formas.",
             "Sin filtros, sin anteojos de sol, sin nada que tape la cara.",
             "Fotos recientes (último año) y bien nítidas.",
             "Pelo de distintas formas: suelto, recogido, colita.",
