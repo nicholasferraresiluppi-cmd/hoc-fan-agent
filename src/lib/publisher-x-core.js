@@ -111,10 +111,31 @@ export function splitDollar(fee, rate, settings = DEFAULT_SETTINGS) {
   return { clean, rate: r, agency: clean - r };
 }
 
+/**
+ * Istante → ISO. 3/12/2026: il client BigQuery (REST) restituisce i TIMESTAMP come secondi epoch in
+ * stringa ("1.78579566E9"), non come ISO. Il filtro `from` confrontava il testo "1.78…" con "2026-11-10"
+ * e scartava TUTTI i fan di tutti i publisher (la pagina mostrava 0 buste e solo la base). Si accettano
+ * ISO, Date, secondi, millisecondi o microsecondi epoch (anche in stringa); null se non leggibile.
+ */
+export function toIsoTs(v) {
+  if (v === null || v === undefined || v === "") return null;
+  if (v instanceof Date) return Number.isFinite(v.getTime()) ? v.toISOString() : null;
+  const s = String(v).trim();
+  if (/^-?\d+(\.\d+)?(e[+-]?\d+)?$/i.test(s)) {
+    const n = Number(s);
+    if (!Number.isFinite(n)) return null;
+    const ms = Math.abs(n) >= 1e14 ? n / 1000 : Math.abs(n) >= 1e11 ? n : n * 1000; // µs / ms / s
+    const d = new Date(Math.round(ms));
+    return Number.isFinite(d.getTime()) ? d.toISOString() : null;
+  }
+  const t = Date.parse(s);
+  return Number.isFinite(t) ? new Date(t).toISOString() : null;
+}
+
 /** Il fan ha chiuso i suoi 30 giorni entro il giorno dei dati? */
 export function isMature(subStartIso, dataUntilIso) {
-  const start = Date.parse(subStartIso);
-  const until = Date.parse(dataUntilIso);
+  const start = Date.parse(toIsoTs(subStartIso));
+  const until = Date.parse(toIsoTs(dataUntilIso));
   if (!Number.isFinite(start) || !Number.isFinite(until)) return false;
   return start + WINDOW_DAYS * DAY <= until;
 }
@@ -140,14 +161,16 @@ const r2 = (n) => Math.round((Number(n) || 0) * 100) / 100;
 export function toEnvelopes({ fans = [], config, dataUntil }) {
   const settings = config?.settings || DEFAULT_SETTINGS;
   const byLink = new Map((config?.links || []).map((l) => [linkKey(l.creatorId, l.linkName), l]));
-  const until = Date.parse(dataUntil);
+  const until = Date.parse(toIsoTs(dataUntil));
   const out = [];
-  for (const f of fans) {
-    const l = byLink.get(linkKey(f.creatorId, f.linkName));
+  for (const raw of fans) {
+    const l = byLink.get(linkKey(raw.creatorId, raw.linkName));
     if (!l) continue;
-    if (l.from && String(f.subStart).slice(0, 10) < l.from) continue;
-    const start = Date.parse(f.subStart);
-    if (!Number.isFinite(start)) continue;
+    const subStart = toIsoTs(raw.subStart);
+    if (!subStart) continue;
+    const f = { ...raw, subStart };
+    if (l.from && subStart.slice(0, 10) < l.from) continue;
+    const start = Date.parse(subStart);
     const closeAt = new Date(start + WINDOW_DAYS * DAY).toISOString();
     const closed = Number.isFinite(until) && start + WINDOW_DAYS * DAY <= until;
     const day = closed ? WINDOW_DAYS : Math.max(1, Math.min(WINDOW_DAYS, Math.floor(((Number.isFinite(until) ? until : start) - start) / DAY) + 1));

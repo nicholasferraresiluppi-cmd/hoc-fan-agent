@@ -21,7 +21,7 @@
 import { kv } from "@vercel/kv";
 import { HOC_ORGANIZATION_ID, bqQuery, bqProjects } from "@/lib/bigquery-api";
 import { createHmac } from "node:crypto";
-import { sanitizeConfig, toEnvelopes, monthPayout, monthsHistory, publisherForEmails, profilesFor, fxFor, monthOf, linkKey, isXLink, feeFor, rateFor, splitDollar, WINDOW_DAYS } from "@/lib/publisher-x-core";
+import { sanitizeConfig, toEnvelopes, toIsoTs, monthPayout, monthsHistory, publisherForEmails, profilesFor, fxFor, monthOf, linkKey, isXLink, feeFor, rateFor, splitDollar, WINDOW_DAYS } from "@/lib/publisher-x-core";
 import { getFx } from "@/lib/referral";
 import { inflowwPaged, fetchInflowwLinks } from "@/lib/infloww-api";
 import { linksSql as linksSqlFor, allLinksSql as allLinksSqlFor, creatorHandlesSql as creatorHandlesSqlFor, fansSql as fansSqlFor, untilSql as untilSqlFor, isMonth } from "@/lib/publisher-x-sql";
@@ -73,7 +73,7 @@ function sinceDate(months = LOOKBACK_MONTHS) {
 
 const toFan = (r) => ({
   creatorId: Number(r.creator_id), creatorName: r.creator_name || String(r.creator_id), linkName: r.link_name,
-  userId: String(r.user_id), username: r.username || "", subStart: r.sub_start_at,
+  userId: String(r.user_id), username: r.username || "", subStart: toIsoTs(r.sub_start_at),
   d0: Number(r.spend_d0) || 0, d7: Number(r.spend_d7) || 0, d30: Number(r.spend_d30) || 0,
 });
 
@@ -86,10 +86,12 @@ async function loadEnvelopes(config, { force = false } = {}) {
       config.links.length ? bqQuery(fansSql(sinceDate(), config.links), { maxBytesBilled: MAX_BYTES }) : Promise.resolve({ rows: [] }),
       bqQuery(untilSql(), { maxBytesBilled: MAX_BYTES }),
     ]);
-    raw = { dataUntil: untilRes.rows[0]?.t || new Date(Date.now() - 86400000).toISOString(), fans: fansRes.rows.map(toFan) };
+    raw = { dataUntil: toIsoTs(untilRes.rows[0]?.t) || new Date(Date.now() - 86400000).toISOString(), fans: fansRes.rows.map(toFan) };
     await kv.set(ck, raw, { ex: 26 * 3600 }).catch(() => {});
   }
-  return { dataUntil: raw.dataUntil, envelopes: toEnvelopes({ fans: raw.fans, config, dataUntil: raw.dataUntil }) };
+  // toIsoTs anche qui: le cache scritte prima del 3/12 hanno ancora i secondi epoch
+  const dataUntil = toIsoTs(raw.dataUntil) || raw.dataUntil;
+  return { dataUntil, envelopes: toEnvelopes({ fans: raw.fans, config, dataUntil }) };
 }
 
 const PAYOUT_FIELDS = ["name", "profiles", "subs", "spend30", "bonusUsd", "bonusEur", "baseEur", "totalEur", "openCount", "openBonusEur", "fx", "fxEstimated"];
