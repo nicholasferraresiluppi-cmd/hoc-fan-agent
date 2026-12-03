@@ -10,6 +10,7 @@ import { PageHead, SectionTitle, Notice, card, NUM } from "@/components/ds";
 import SignalsStrip from "@/components/SignalsStrip";
 import { useInVetro } from "@/components/VetroScope";
 import { HotTile } from "@/components/VetroCharts";
+import { SchedaTurnoCard } from "@/components/onboarding/SchedaTurnoCard";
 
 /**
  * /me/turno — "Il mio turno" (pilota copilot, gate copilot.pilot).
@@ -173,6 +174,12 @@ export default function MyShiftPage() {
           {data.shift.k > 1 ? <span style={{ color: CP.textMuted }}> · turno condiviso con altri operatori</span> : null}
         </p>
       ) : null}
+
+      {/* Scheda rapida dell'onboarding (personaggio, cosa vendere, cosa non promettere): arriva da sola
+          per le creator del turno con la scheda compilata; senza scheda non mostra niente. */}
+      {data && !denied && (data.shift || data.upcoming || data.mode === "demo") && (
+        <SchedaTurnoCard demoCreatorId={data.mode === "demo" ? groups[0]?.creator_id : undefined} />
+      )}
 
       {/* Vetro: «chi seguo adesso?» — due conti in cima, un tocco porta al primo fan del gruppo */}
       {inVetro && data?.shift && groups.length > 0 && (

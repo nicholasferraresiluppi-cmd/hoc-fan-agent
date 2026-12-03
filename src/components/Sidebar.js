@@ -74,6 +74,7 @@ const NAV_GROUPS_RAW = [
       { href: "/admin/bilancio",                 label: "Bilancio del mese", icon: Trophy },
       { href: "/admin/le-mie-creator",           label: "Revenue e chat", icon: LineChart },
       { href: "/admin/creator-split",            label: "Creator dello split", icon: Users },
+      { href: "/admin/onboarding-creator",       label: "Onboarding creator", icon: Rocket },
       { href: "/admin/analisi-vendite",          label: "Analisi vendite", icon: BarChart3 },
       { href: "/admin/andamento-orario",         label: "Andamento per ora", icon: Clock },
       { href: "/admin/benvenuto",                label: "Benvenuto a pagamento", icon: MailOpen },
