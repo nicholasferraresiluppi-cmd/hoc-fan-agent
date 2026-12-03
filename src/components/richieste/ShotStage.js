@@ -5,12 +5,13 @@
  * dalla pagina (su Instagram) e la scheda sembrava un modulo: chi fa contenuti vive già in quel gesto.
  *
  * - in alto i segmenti delle riprese (pieni = caricate), tocchi a sinistra/destra per passare
- * - «Gira adesso» apre direttamente la fotocamera; «Dal rullino» per i video già girati
+ * - «Gira adesso» apre direttamente la fotocamera; «Dal rullino» per i video già girati. Nell'app (versione col
+ *   gobbo) «Gira adesso» apre invece la fotocamera dell'app con la frase da dire sullo schermo, a piena qualità
  * - scelto il video parte il caricamento (la coda è quella della pagina) e si passa alla prossima;
  *   all'ultima, la festa. Chiudere la scheda non ferma il caricamento.
  */
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { inCreatorApp } from "@/lib/richieste-app";
+import { inCreatorApp, appHasGobbo, askApp, onAppTake } from "@/lib/richieste-app";
 
 const TODO = (s) => s.state === "da_girare" || s.state === "da_rifare";
 
@@ -21,7 +22,9 @@ export function ShotStage({ d, q, queue, startId, onClose }) {
   const [done, setDone] = useState(false);
   const [muted, setMuted] = useState(true);
   const [app, setApp] = useState(false);
-  useEffect(() => { setApp(inCreatorApp()); }, []);
+  const [gobbo, setGobbo] = useState(false);
+  const [takeErr, setTakeErr] = useState(null);
+  useEffect(() => { setApp(inCreatorApp()); setGobbo(appHasGobbo()); }, []);
   // a che punto è la coda, sempre in vista anche qui sopra (la barra della pagina resta sotto)
   const active = q.items.find((x) => x.id === q.active);
   const busy = q.items.some((x) => ["queued", "up", "confirm"].includes(x.status));
@@ -36,16 +39,27 @@ export function ShotStage({ d, q, queue, startId, onClose }) {
     return after.find((x) => TODO(x) && !working(x)) || null;
   }, [shots, at, working]);
 
+  // il video girato col gobbo dell'app torna qui e parte come uno scelto dal rullino
+  const pickRef = useRef(picked);
+  pickRef.current = picked;
+  useEffect(() => onAppTake((shotId, file, err) => {
+    const target = shots.find((x) => x.id === shotId);
+    if (err || !file || !target) { setTakeErr("Non riesco a prendere il video appena girato: caricalo dal rullino."); return; }
+    setTakeErr(null);
+    pickRef.current([file], target);
+  }), [shots]);
+
   // la pagina sotto non scorre mentre la scheda è aperta
   useEffect(() => { const o = document.body.style.overflow; document.body.style.overflow = "hidden"; return () => { document.body.style.overflow = o; }; }, []);
   useEffect(() => { const k = (e) => { if (e.key === "Escape") onClose(); if (e.key === "ArrowRight") go(1); if (e.key === "ArrowLeft") go(-1); }; window.addEventListener("keydown", k); return () => window.removeEventListener("keydown", k); });
 
   function go(step) { const i = at + step; if (i >= 0 && i < shots.length) { setId(shots[i].id); setSent(null); } }
 
-  function picked(files) {
-    if (!files.length || !s) return;
-    queue?.add({ id: s.id, title: s.title }, files);
-    setSent(s.id);
+  function picked(files, target = s) {
+    if (!files.length || !target) return;
+    queue?.add({ id: target.id, title: target.title }, files);
+    setId(target.id);
+    setSent(target.id);
     // un attimo per vedere che è partito, poi la prossima da girare; se non ce ne sono, la festa
     setTimeout(() => {
       setSent(null);
@@ -106,6 +120,7 @@ export function ShotStage({ d, q, queue, startId, onClose }) {
           {s.voice?.url && <Voice src={s.voice.url} />}
         </div>
 
+        {takeErr && <p className="redo-s" role="alert">{takeErr}</p>}
         {sent === s.id ? (
           <div className="sent" role="status">✓ Partito! {next ? "Passiamo alla prossima…" : ""}</div>
         ) : finished && !mine ? (
@@ -122,7 +137,9 @@ export function ShotStage({ d, q, queue, startId, onClose }) {
           <p className="small soft">{s.upload?.error || "Il caricamento non è attivo in questo momento: riprova più tardi."}</p>
         ) : (
           <div className="acts">
-            <Pick className="sbtn" capture onFiles={picked}>{s.state === "da_rifare" ? "Rigira adesso" : "Gira adesso"}</Pick>
+            {gobbo
+              ? <button className="sbtn" onClick={() => askApp("gobbo", { shotId: s.id, title: s.title, line: s.line || "", what: s.what || "" })}>{s.state === "da_rifare" ? "Rigira adesso" : "Gira adesso"}</button>
+              : <Pick className="sbtn" capture onFiles={picked}>{s.state === "da_rifare" ? "Rigira adesso" : "Gira adesso"}</Pick>}
             <Pick className="sbtn ghost" onFiles={picked}>Dal rullino</Pick>
           </div>
         )}
