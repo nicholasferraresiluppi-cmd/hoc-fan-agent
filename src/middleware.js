@@ -58,6 +58,10 @@ const isPublicRoute = createRouteMatcher([
   // App «House of Creators» delle creator (02/12/2026): il file che Apple legge per aprire i link
   // delle riprese nell'app. Solo un JSON statico con l'id dell'app, nessun dato.
   '/.well-known/apple-app-site-association',
+  // Guida foto per la versione AI (03/12/2026): i testi della pagina pubblica welcome.houseofcreators.app/guida-foto.
+  // Solo GET in sola lettura di una chiave KV (lib/guida-foto), contenuto già pubblico, nessun nome. L'editor
+  // (/api/admin/guida-foto) resta dietro Clerk + SEED.
+  '/api/public/guida-foto',
   // e la sua informativa privacy (testo statico)
   '/privacy/riprese',
 ]);
