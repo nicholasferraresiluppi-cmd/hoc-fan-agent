@@ -13,9 +13,32 @@ export function appState() {
   return s && typeof s === "object" ? { push: s.push || "unknown", device: s.device || null } : { push: "unknown", device: null };
 }
 
-/** type: "push" (chiedi il permesso e registra il telefono) | "settings" (apri le impostazioni dell'app) */
-export function askApp(type) {
-  try { window.webkit?.messageHandlers?.hocApp?.postMessage({ type }); return true; } catch { return false; }
+/**
+ * type: "push" (chiedi il permesso e registra il telefono) | "settings" (apri le impostazioni dell'app)
+ *     | "gobbo" (03/12/2026: fotocamera dell'app con la frase sullo schermo; extra = { shotId, title, line, what })
+ */
+export function askApp(type, extra = {}) {
+  try { window.webkit?.messageHandlers?.hocApp?.postMessage({ ...extra, type }); return true; } catch { return false; }
+}
+
+/** L'app sa fare il gobbo? (versione 2 in poi: lo dichiara in window.hocApp) */
+export const appHasGobbo = () => typeof window !== "undefined" && window.hocApp?.gobbo === true && Boolean(window.webkit?.messageHandlers?.hocApp);
+
+/**
+ * Il video girato col gobbo arriva dall'app come hocvideo://take/<id>: lo si legge e diventa un File
+ * come quelli scelti dal rullino. fn(shotId, file).
+ */
+export function onAppTake(fn) {
+  const h = async (e) => {
+    const d = e.detail || {};
+    try {
+      const r = await fetch(d.url);
+      const blob = await r.blob();
+      fn(d.shotId, new File([blob], d.name || "ripresa.mov", { type: d.type || blob.type || "video/quicktime" }), null);
+    } catch (err) { fn(d.shotId, null, err); }
+  };
+  window.addEventListener("hocapp-take", h);
+  return () => window.removeEventListener("hocapp-take", h);
 }
 
 export function onAppChange(fn) {
