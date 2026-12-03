@@ -21,6 +21,7 @@ import { fmtBytes, firstName } from "@/lib/richieste-core";
 import { MODEL_CSS } from "@/components/richieste/model-css";
 import { HowTo } from "@/components/richieste/HowTo";
 import { InAppNotice } from "@/components/richieste/InAppNotice";
+import { ShotStage, STAGE_CSS } from "@/components/richieste/ShotStage";
 import { createQueue, etaSeconds, etaText, stalled, progressText } from "@/lib/richieste-queue";
 
 const API = (t) => `/api/richiesta/${encodeURIComponent(t)}`;
@@ -120,7 +121,7 @@ export default function RichiestaModella() {
 
   return (
     <div className="ric">
-      <style>{MODEL_CSS}</style>
+      <style>{MODEL_CSS + STAGE_CSS}</style>
       <main className="wrap">
         <div className="brand"><span className="wordmark">House of Creators</span></div>
         <BackHome />
@@ -175,8 +176,21 @@ function Ready({ d, q, queue, onRemove }) {
   const working = (s) => q.items.some((x) => x.shotId === s.id && x.status !== "err");
   const shot = d.shots[at];
   const many = d.shots.length > 1;
+  // la ripresa a tutto schermo (03/12/2026): si apre da «Inizia» della sua pagina (?gira=1) o dai pulsanti qui
+  const firstTodo = d.shots.find((s) => s.state === "da_rifare" || s.state === "da_girare");
+  const [stage, setStage] = useState(null);
+  useEffect(() => {
+    if (!firstTodo) return;
+    const u = new URL(window.location.href);
+    if (u.searchParams.get("gira") !== "1") return;
+    setStage(firstTodo.id);
+    u.searchParams.delete("gira"); // tornando indietro o rileggendo, non si riapre da sola
+    window.history.replaceState(null, "", u.pathname + u.search);
+  }, []);
+  const closeStage = () => { if (stage) setCur(stage); setStage(null); };
   return (
     <>
+      {stage && <ShotStage d={d} q={q} queue={queue} startId={stage} onClose={closeStage} />}
       <InAppNotice />
       <header className="head">
         <p className="eyebrow">{hi ? `Ciao ${hi}` : "Le tue riprese"}</p>
@@ -194,6 +208,8 @@ function Ready({ d, q, queue, onRemove }) {
       {allOk && <div className="card done"><h2>Tutto approvato</h2><p className="muted">Grazie! Le riprese sono tutte a posto.</p></div>}
       {!allOk && allIn && !redo && !q.items.length && <div className="card done"><h2>Hai caricato tutto</h2><p className="muted">Grazie! Le guardiamo e, se serve rifare qualcosa, la trovi segnata qui sotto con la nota.</p></div>}
 
+      {firstTodo && <button className="btn big" onClick={() => setStage(firstTodo.id)}>{firstTodo.state === "da_rifare" && missing === 0 ? "Rigira le riprese segnate" : d.delivered ? "Continua a girare" : "Inizia a girare"}</button>}
+
       {d.note && <section className="card note"><p className="eyebrow">Per questa volta</p><p className="pre">{d.note}</p></section>}
 
       <div ref={top} style={{ marginBottom: -18 }} />
@@ -208,7 +224,7 @@ function Ready({ d, q, queue, onRemove }) {
       )}
       {/* la coda dei caricamenti vive nella pagina: cambiare ripresa non la ferma */}
       <ol className="shots">
-        {shot && <Shot key={shot.id} s={shot} total={d.total} q={q} mine={q.items.filter((x) => x.shotId === shot.id)} queue={queue} onRemove={onRemove} uploads={d.uploads} />}
+        {shot && <Shot key={shot.id} s={shot} total={d.total} q={q} mine={q.items.filter((x) => x.shotId === shot.id)} queue={queue} onRemove={onRemove} uploads={d.uploads} onStage={() => setStage(shot.id)} />}
       </ol>
       {many && (
         <div className="stepnav">
@@ -224,7 +240,7 @@ function Ready({ d, q, queue, onRemove }) {
   );
 }
 
-function Shot({ s, total, q, mine, queue, onRemove, uploads }) {
+function Shot({ s, total, q, mine, queue, onRemove, uploads, onStage }) {
   const uploadingHere = mine.some((x) => ["queued", "up", "confirm"].includes(x.status));
   const waiting = mine.some((x) => x.status === "pending");
   const [preparing, setPreparing] = useState(false); // ha toccato «carica»: il telefono prepara i video
@@ -247,6 +263,7 @@ function Shot({ s, total, q, mine, queue, onRemove, uploads }) {
         <div className="ref">
           {s.ref?.url && s.ref.family === "video" && <video src={s.ref.url} autoPlay muted loop playsInline controls preload="metadata" />}
           {s.ref?.url && s.ref.family === "photo" && <img src={s.ref.url} alt={`Esempio per ${s.title}`} />}
+          {s.ref?.url && s.ref.family === "video" && <button className="btn ghost small-btn" onClick={onStage}>Guarda a tutto schermo</button>}
           {s.refLink && <a className="btn ghost small-btn" href={s.refLink} target="_blank" rel="noopener noreferrer">{s.ref?.url ? "Apri anche il link di esempio" : "Apri il video di esempio"} ↗</a>}
         </div>
       )}

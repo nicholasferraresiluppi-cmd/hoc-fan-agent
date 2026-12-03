@@ -70,6 +70,7 @@ body { background: #F5F4F0; }
 .ric .upbar{ position:fixed; left:0; right:0; bottom:0; z-index:5; background:var(--ink); color:#fff; padding:12px 16px max(12px, env(safe-area-inset-bottom,0px)); display:grid; gap:2px; text-align:center; }
 .ric .upbar .small{ opacity:.8; }
 .ric .btn{ font:inherit; font-weight:600; font-size:1rem; background:var(--ink); color:#fff; border:1px solid var(--ink); border-radius:12px; padding:13px 20px; cursor:pointer; min-height:50px; display:inline-flex; align-items:center; justify-content:center; text-decoration:none; text-align:center; }
+.ric .btn.big{ width:100%; min-height:58px; font-size:1.08rem; border-radius:16px; }
 .ric .btn.ghost{ background:transparent; color:var(--ink); border-color:var(--line); }
 .ric a.btn{ font-weight:600; color:#fff; }
 .ric a.btn.ghost, .ric .hero a.btn{ color:var(--ink); }
