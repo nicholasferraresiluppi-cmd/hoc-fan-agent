@@ -24,7 +24,7 @@ import { Headphones,
   BookMarked,
   LineChart,
   FileSignature,
-  Landmark, Repeat, Gift, CalendarDays, ListChecks, MailOpen, Footprints, Clock, Route } from "lucide-react";
+  Landmark, Repeat, Gift, CalendarDays, ListChecks, MailOpen, Footprints, Clock, Route, Images } from "lucide-react";
 import { CP, FONTS } from "@/lib/brand";
 import { canSee, isPrivateHref } from "@/lib/nav-access";
 import { useRouter } from "next/navigation";
@@ -135,6 +135,7 @@ const SHORTCUT_GROUPS_RAW = [
       { href: "/admin/schede-numeri", title: "Schede numeri", desc: "Un link per la creator che vuoi valutare: racconta chi è e cosa fa e carica gli screenshot delle sue statistiche accanto a un esempio. Qui leggi la scheda", icon: ClipboardList },
       { href: "/admin/salary-radar", title: "Radar salary", desc: "Le reti di account Instagram delle salary: le nostre ogni giorno dal magazzino (view, reel, account spariti), quelle delle altre agenzie che troviamo, e la ricerca per trovarne altre", icon: Network },
       { href: "/admin/salary-modelle", title: "Modelle salary", desc: "Il percorso di una modella salary dalla prima chat alla prima paga: dove si trova ognuna (dalla lista ClickUp Candidate), cosa si fa a ogni passo e i messaggi pronti da copiare", icon: Route },
+      { href: "/admin/guida-foto", title: "Guida foto AI", desc: "I testi della pagina con le foto d'esempio che mandiamo alla modella per la sua versione AI, in spagnolo, inglese e italiano: si modificano qui e vanno online sullo stesso link", icon: Images },
       { href: "/admin/ads", title: "Studio bio-funnel", desc: "Come lavorano gli altri sulla landing-ponte OF e cosa converte meglio: 112 landing reali analizzate + template per le creator", icon: Megaphone },
       { href: "/admin/creator-ai", title: "Creator AI", desc: "Studi su Fanvue e mappa delle creator AI italiane con i loro profili. Sezione privata.", icon: Bot },
       { href: "/admin/richieste", title: "Richieste alla modella", desc: "Le riprese da chiedere alla creator: un link dal telefono con il video di esempio per ogni ripresa, la scadenza, il caricamento diretto e la revisione con approva o da rifare", icon: Camera },

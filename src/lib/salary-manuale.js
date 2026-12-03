@@ -202,6 +202,6 @@ Por otro lado, para abrirte la cuenta bancaria de Cosmo, donde recibirás los in
     id: "m7", n: 7, step: "lancio", title: "Guida foto per la versione AI", from: "Nicholas", where: "WhatsApp · House of <nome> (Gaia, Christian, Sara, Nicholas)", lang: "ES",
     text: `¡Hola <nome>! Acá tenés la guía con las fotos que necesitamos para tu versión AI: https://welcome.houseofcreators.app/guida-foto?l=es — son fotos de ejemplo, copiá el tipo de foto. Cuando las tengas, mandalas como documento o por Drive 🙏`,
     it: "Ciao! Qui trovi la guida con le foto che ci servono per la tua versione AI: sono foto d'esempio, copia il tipo di foto. Quando le hai, mandale come documento o via Drive.",
-    note: "Solo se facciamo la sua versione AI. La pagina ha la scelta lingua: per l'inglese ?l=en, per l'italiano ?l=it. Chiede 30-40 foto (fino a 50). Il sosia si allena solo dopo il contratto firmato con la clausola AI. Sorgente: docs/guida-foto-ai/.",
+    note: "Solo se facciamo la sua versione AI. La pagina ha la scelta lingua: per l'inglese ?l=en, per l'italiano ?l=it. Chiede 30-40 foto (fino a 50). Il sosia si allena solo dopo il contratto firmato con la clausola AI. I testi si modificano in HOC Pro da /admin/guida-foto (vanno online sullo stesso link); struttura e foto in docs/guida-foto-ai/.",
   },
 ];
