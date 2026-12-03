@@ -11,7 +11,7 @@
 // restano sulla loro copia finché l'AM non sceglie «applica il modello».
 import { kv } from "@vercel/kv";
 import {
-  defaultTemplate, normalizeTemplate, instantiate, applyOp, mergeTemplateIntoItem, summarize, quickCard,
+  defaultTemplate, defaultDecisions, normalizeTemplate, instantiate, applyOp, mergeTemplateIntoItem, summarize, quickCard,
   slug, clean, uniqueId, logEvent,
 } from "@/lib/onboarding-core";
 import { getLiveCreators, getLiveCreator } from "@/lib/live-creators-store";
@@ -34,7 +34,10 @@ export function romeToday(now = Date.now()) {
 
 export async function getTemplate() {
   const t = parse(await kv.get(T));
-  return t && Array.isArray(t.phases) ? t : defaultTemplate();
+  if (!t || !Array.isArray(t.phases)) return defaultTemplate();
+  // Modelli salvati prima delle «scelte di lancio» (3/12/2026): le prendono dal modello di partenza.
+  if (!Array.isArray(t.decisions)) t.decisions = normalizeTemplate({ phases: [{ title: "x" }], decisions: defaultDecisions() }).template.decisions;
+  return t;
 }
 
 export async function saveTemplate(raw, { by, note = "" } = {}) {
@@ -186,7 +189,7 @@ export async function quickCardsForAccounts(creatorIds) {
       id: it.id,
       creatorName: it.creatorName,
       accountIds: (match.accounts || []).map((a) => String(a.creator_id)),
-      card: { chiE: card.chiE, vendere: card.vendere, maiPromettere: card.maiPromettere, priorita: card.priorita, prezzi: card.prezzi, aiuto: card.aiuto },
+      card: { chiE: card.chiE, profilo: card.profilo, vendere: card.vendere, maiPromettere: card.maiPromettere, priorita: card.priorita, prezzi: card.prezzi, aiuto: card.aiuto },
     });
   }
   return out;

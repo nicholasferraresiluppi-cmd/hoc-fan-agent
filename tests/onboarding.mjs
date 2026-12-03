@@ -3,7 +3,7 @@ import assert from "node:assert/strict";
 import {
   defaultTemplate, normalizeTemplate, instantiate, applyOp, perimeter, contentRequest, quickCard,
   launchChecks, launchReady, blockers, phaseDue, phaseState, currentPhaseIndex, mergeTemplateIntoItem,
-  summarize, addDays, daysBetween, isISODate, uniqueId,
+  summarize, addDays, daysBetween, isISODate, uniqueId, launchDecisions,
 } from "../src/lib/onboarding-core.js";
 
 let n = 0;
@@ -34,7 +34,8 @@ t("uniqueId non collide", () => {
 
 // --- modello
 t("modello di partenza completo e con id unici", () => {
-  assert.equal(tpl.phases.length, 7);
+  assert.equal(tpl.phases.length, 9);
+  assert.ok(tpl.decisions.length >= 8);
   assert.ok(tpl.categories.length >= 10);
   assert.ok(tpl.checks.some((k) => k.auto === "perimetro"));
   const ids = tpl.phases.flatMap((p) => p.tasks.map((x) => p.id + "/" + x.id));
@@ -169,6 +170,66 @@ t("scheda rapida: proposta dall'intervista, poi le parole dell'AM vincono", () =
   assert.equal(c.generated.chiE, false);
 });
 
+const decideAll = (item) => {
+  let it = item;
+  for (const d of tpl.decisions.filter((x) => x.required)) {
+    it = op(it, d.options.length ? { type: "decision", decisionId: d.id, choice: [d.options[0]] } : { type: "decision", decisionId: d.id, note: "9,99 $" });
+  }
+  return it;
+};
+
+// --- scelte di lancio
+t("scelte di lancio: opzioni valide, una sola dove non è multipla, nota libera", () => {
+  let it = fresh();
+  assert.equal(launchDecisions(tpl, it).complete, false);
+  assert.match(applyOp(tpl, it, { type: "decision", decisionId: "tipo-profilo", choice: ["Boh"] }, { by: BY, nowIso: NOW }).error, /non valida/);
+  assert.match(applyOp(tpl, it, { type: "decision", decisionId: "tipo-profilo", choice: ["Free", "A pagamento"] }, { by: BY, nowIso: NOW }).error, /una sola/);
+  it = op(it, { type: "decision", decisionId: "canali", choice: ["Instagram", "TikTok"] });
+  it = op(it, { type: "decision", decisionId: "link-bio", choice: "Pick4", note: "pick4.me/giulia" });
+  const ld = launchDecisions(tpl, it);
+  assert.equal(ld.list.find((d) => d.id === "link-bio").text, "Pick4 — pick4.me/giulia");
+  assert.equal(ld.list.find((d) => d.id === "canali").decided, true);
+  assert.ok(ld.groups.map((g) => g.name).join() === "Profilo,Traffico,Hype");
+  // la nota resta se cambio solo l'opzione
+  it = op(it, { type: "decision", decisionId: "link-bio", choice: ["Landing page nostra"] });
+  assert.equal(launchDecisions(tpl, it).list.find((d) => d.id === "link-bio").answer.note, "pick4.me/giulia");
+  assert.equal(launchDecisions(tpl, decideAll(fresh())).complete, true);
+});
+t("scelte di lancio: avvisi di coerenza con l'intervista e coi canali", () => {
+  let it = answerAll(fresh(), SOFT); // videochiamate = no
+  it = op(it, { type: "decision", decisionId: "live", choice: ["Videochiamate a pagamento"] });
+  assert.ok(launchDecisions(tpl, it).warnings.some((w) => /ha detto no/.test(w)));
+  assert.ok(blockers(tpl, it, TODAY).some((b) => b.kind === "verifica"));
+  it = op(it, { type: "decision", decisionId: "live", choice: ["Nessuna"] });
+  it = op(it, { type: "decision", decisionId: "percorso", choice: ["Social → Telegram → OnlyFans"] });
+  it = op(it, { type: "decision", decisionId: "canali", choice: ["Instagram"] });
+  const w = launchDecisions(tpl, it).warnings;
+  assert.equal(w.length, 1);
+  assert.match(w[0], /Telegram/);
+});
+t("le scelte marcate per l'operatore entrano nella scheda rapida", () => {
+  let it = op(fresh(), { type: "decision", decisionId: "tipo-profilo", choice: ["A pagamento"] });
+  it = op(it, { type: "decision", decisionId: "prezzo", note: "9,99 $" });
+  it = op(it, { type: "decision", decisionId: "hype", choice: ["Countdown nelle storie"] }); // non va all'operatore
+  const c = quickCard(tpl, it);
+  assert.match(c.profilo, /Tipo di profilo: A pagamento/);
+  assert.match(c.profilo, /9,99/);
+  assert.doesNotMatch(c.profilo, /Countdown/);
+  assert.equal(c.generated.profilo, true);
+});
+t("modello: le scelte si normalizzano (gruppo, multi solo con più opzioni, link interni)", () => {
+  const { template } = normalizeTemplate({
+    phases: [{ title: "F", tasks: [{ title: "A", href: "/admin/payment-profiles" }, { title: "B", href: "https://evil.example" }] }],
+    decisions: [{ label: "D", options: ["x", "x", ""], multi: true }, { label: "" }],
+  });
+  assert.equal(template.decisions.length, 1);
+  assert.deepEqual(template.decisions[0].options, ["x"]);
+  assert.equal(template.decisions[0].multi, false);
+  assert.equal(template.decisions[0].group, "Altro");
+  assert.equal(template.phases[0].tasks[0].href, "/admin/payment-profiles");
+  assert.equal(template.phases[0].tasks[1].href, "");
+});
+
 // --- controlli lancio
 t("controlli bloccanti: auto + spuntati, e «altre persone» solo se serve", () => {
   let it = answerAll(fresh(), SOFT);
@@ -178,6 +239,8 @@ t("controlli bloccanti: auto + spuntati, e «altre persone» solo se serve", () 
   assert.equal(altre.applies, false);
   assert.equal(launchReady(tpl, it), false);
   for (const k of tpl.checks.filter((k) => !k.auto)) it = op(it, { type: "check", checkId: k.id, ok: true });
+  assert.equal(launchReady(tpl, it), false, "mancano ancora le scelte di lancio");
+  it = decideAll(it);
   assert.equal(launchReady(tpl, it), true);
   const auto = tpl.checks.find((k) => k.auto === "perimetro");
   assert.match(applyOp(tpl, it, { type: "check", checkId: auto.id, ok: false }, { by: BY, nowIso: NOW }).error, /calcola l'app/);

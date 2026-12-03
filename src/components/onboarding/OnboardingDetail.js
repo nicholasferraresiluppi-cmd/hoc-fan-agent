@@ -1,8 +1,8 @@
 "use client";
-// Scheda di un onboarding: Percorso · Intervista · Scheda rapida · Controllo lancio · Storico.
+// Scheda di un onboarding: Percorso · Intervista · Scelte di lancio · Scheda rapida · Controllo lancio · Storico.
 // L'AM può modificare tutto ciò che è della sua creator; i controlli bloccanti vengono dal modello.
 import { useState } from "react";
-import { Plus, Pencil, EyeOff, Eye, Trash2, Lightbulb, Rocket, Archive, RotateCcw, Check } from "lucide-react";
+import { Plus, Pencil, EyeOff, Eye, Trash2, Lightbulb, Rocket, Archive, RotateCcw, Check, ExternalLink } from "lucide-react";
 import { Tabs, Segmented, Notice, EmptyState, SectionTitle, BTN, BTN_PRIMARY, BTN_PRIMARY_OFF } from "@/components/ds";
 import { confirmDialog, promptDialog, alertDialog } from "@/components/AppDialogs";
 import { CP } from "@/lib/brand";
@@ -39,15 +39,18 @@ export function OnboardingDetail({ id, onDeleted }) {
       <Tabs value={tab} onChange={setTab} items={[
         ["percorso", "Percorso", `${data.phases.filter((p) => p.state === "chiusa").length}/${data.phases.length}`],
         ["intervista", "Intervista contenuti", data.perimeter.complete ? "✓" : ""],
+        ["scelte", "Scelte di lancio", data.decisions.complete ? "✓" : `${data.decisions.missing.length}`],
         ["scheda", "Scheda rapida", data.card.ready ? "✓" : ""],
         ["lancio", "Controllo lancio", blockN ? String(blockN) : "✓"],
         ["storico", "Storico"],
       ]} />
       {tab === "percorso" && <Percorso data={data} run={run} ro={ro} id={id} />}
       {tab === "intervista" && <Intervista data={data} run={run} ro={ro} />}
+      {tab === "scelte" && <Scelte data={data} run={run} ro={ro} />}
       {tab === "scheda" && <Scheda data={data} run={run} ro={ro} />}
       {tab === "lancio" && <Lancio data={data} run={run} ro={ro} />}
       {tab === "storico" && <Storico it={it} />}
+      <style>{`@media (max-width: 860px){ .onb-grid{ grid-template-columns: minmax(0,1fr) !important } }`}</style>
     </div>
   );
 }
@@ -195,19 +198,18 @@ function Percorso({ data, run, ro, id }) {
 
         <section style={PANEL}>
           <SectionTitle>Cosa blocca il lancio</SectionTitle>
-          {data.blockers.length === 0 && <div style={{ fontSize: 14, color: CP.accentGreen }}>Niente: si può lanciare.</div>}
+          {data.blockers.filter((b) => b.kind !== "verifica").length === 0 && <div style={{ fontSize: 14, color: CP.accentGreen, marginBottom: 6 }}>Niente: si può lanciare.</div>}
           <ul style={{ listStyle: "none", margin: 0, padding: 0 }}>
             {data.blockers.map((b, i) => (
               <li key={i} style={{ display: "flex", gap: 10, justifyContent: "space-between", padding: "9px 0", borderTop: i ? `1px solid ${CP.borderSoft}` : "none", fontSize: 14, color: CP.textSecondary }}>
                 <span>{b.text}</span>
-                <span style={{ fontSize: 12, color: b.kind === "blocca" ? CP.accentRed : (CP.attn || CP.accentRed), whiteSpace: "nowrap" }}>{b.kind === "blocca" ? "Blocca" : "In ritardo"}</span>
+                <span style={{ fontSize: 12, color: b.kind === "blocca" ? CP.accentRed : b.kind === "verifica" ? CP.textMuted : (CP.attn || CP.accentRed), whiteSpace: "nowrap" }}>{b.kind === "blocca" ? "Blocca" : b.kind === "verifica" ? "Da verificare" : "In ritardo"}</span>
               </li>
             ))}
           </ul>
           <p style={{ fontSize: 12.5, color: CP.textMuted, marginTop: 10 }}>Si aggiorna da solo: quando una cosa si sblocca, sparisce da qui.</p>
         </section>
       </div>
-      <style>{`@media (max-width: 860px){ .onb-grid{ grid-template-columns: minmax(0,1fr) !important } }`}</style>
     </>
   );
 }
@@ -233,6 +235,7 @@ function TaskRow({ t, ph, run, ro, id }) {
           {t.title} {t.custom && <span style={{ fontSize: 11.5, color: CP.accentSoftText, marginLeft: 4 }}>solo qui</span>}
         </div>
         {t.hint && <div style={{ fontSize: 12.5, color: CP.textMuted }}>{t.hint}</div>}
+        {t.href && <a href={t.href} target="_blank" rel="noreferrer" style={{ fontSize: 12.5, color: CP.accentSoftText, display: "inline-flex", alignItems: "center", gap: 4, minHeight: 28 }}>Apri nell&apos;app<ExternalLink size={12} /></a>}
         {t.done && t.doneBy && <div style={{ fontSize: 12, color: CP.textMuted }}>Fatto da {t.doneBy}</div>}
         {t.skipped && <div style={{ fontSize: 12, color: CP.textMuted }}>Non serve per questa creator</div>}
       </div>
@@ -331,10 +334,86 @@ function Intervista({ data, run, ro }) {
   );
 }
 
+// ---------------------------------------------------------------- Scelte di lancio
+
+function Scelte({ data, run, ro }) {
+  const ld = data.decisions;
+  return (
+    <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.6fr) minmax(0, 1fr)", gap: 14 }} className="onb-grid">
+      <div style={{ display: "flex", flexDirection: "column", gap: 14 }}>
+        {ld.groups.map((g) => (
+          <section key={g.name} style={PANEL}>
+            <SectionTitle aside={`${g.items.filter((d) => d.decided).length} su ${g.items.length}`}>{g.name}</SectionTitle>
+            {g.items.map((d) => <DecisionRow key={d.id} d={d} run={run} ro={ro} />)}
+          </section>
+        ))}
+        {ld.groups.length === 0 && <EmptyState title="Nessuna scelta nel modello">Le scelte di lancio si aggiungono dal modello.</EmptyState>}
+      </div>
+      <section style={{ ...PANEL, alignSelf: "start" }}>
+        <SectionTitle>{ld.complete ? "Tutto deciso" : `${ld.missing.length} da decidere`}</SectionTitle>
+        {ld.missing.map((d) => <div key={d.id} style={{ fontSize: 14, color: CP.textSecondary, padding: "5px 0" }}>{d.label}</div>)}
+        {ld.complete && <div style={{ fontSize: 14, color: CP.accentGreen }}>Il controllo «Scelte di lancio decise» è verde.</div>}
+        {ld.warnings.length > 0 && (
+          <>
+            <SectionTitle><span style={{ display: "block", marginTop: 16 }}>Da verificare</span></SectionTitle>
+            {ld.warnings.map((w, i) => <div key={i} style={{ fontSize: 13.5, color: CP.attn || CP.textSecondary, padding: "5px 0" }}>{w}</div>)}
+          </>
+        )}
+        <p style={{ fontSize: 12.5, color: CP.textMuted, marginTop: 14 }}>
+          Non c&apos;è una risposta giusta per tutte: c&apos;è una risposta decisa per questa creator. Le scelte su profilo, prezzo, live, canali e percorso del fan finiscono nella scheda rapida degli operatori.
+        </p>
+      </section>
+    </div>
+  );
+}
+
+function DecisionRow({ d, run, ro }) {
+  const [note, setNote] = useState(d.answer.note);
+  const dirty = (note || "") !== (d.answer.note || "");
+  const pick = (opt) => {
+    if (ro) return;
+    const cur = d.answer.choice;
+    const choice = d.multi ? (cur.includes(opt) ? cur.filter((c) => c !== opt) : [...cur, opt]) : (cur[0] === opt ? [] : [opt]);
+    run({ type: "decision", decisionId: d.id, choice });
+  };
+  return (
+    <div style={{ padding: "12px 0", borderTop: `1px solid ${CP.borderSoft}` }}>
+      <div style={{ display: "flex", gap: 8, alignItems: "baseline", flexWrap: "wrap" }}>
+        <span style={{ fontSize: 15, fontWeight: 500, color: CP.textPrimary }}>{d.label}</span>
+        {!d.required && <span style={{ fontSize: 12, color: CP.textMuted }}>facoltativa</span>}
+        {d.multi && <span style={{ fontSize: 12, color: CP.textMuted }}>anche più di una</span>}
+        {d.toCard && <span style={{ fontSize: 12, color: CP.accentSoftText }}>va agli operatori</span>}
+        <span style={{ marginLeft: "auto", fontSize: 12, color: d.decided ? CP.accentGreen : CP.textMuted }}>{d.decided ? "decisa" : "da decidere"}</span>
+      </div>
+      {d.hint && <div style={{ fontSize: 13, color: CP.textMuted, margin: "3px 0 0" }}>{d.hint}</div>}
+      {d.options.length > 0 && (
+        <div style={{ display: "flex", gap: 6, flexWrap: "wrap", marginTop: 8 }} role={d.multi ? "group" : "radiogroup"} aria-label={d.label}>
+          {d.options.map((o) => {
+            const on = d.answer.choice.includes(o);
+            return (
+              <button key={o} type="button" disabled={ro} aria-pressed={on} onClick={() => pick(o)}
+                style={{ display: "inline-flex", alignItems: "center", gap: 4, textAlign: "left", maxWidth: "100%", minHeight: 36, padding: "6px 12px", borderRadius: 999, fontSize: 13.5, cursor: ro ? "default" : "pointer", background: on ? CP.accentSoft || CP.surface : CP.surface, color: on ? CP.textPrimary : CP.textSecondary, border: `1px solid ${on ? CP.accent : CP.border}` }}>
+                {on && <Check size={13} />}{o}
+              </button>
+            );
+          })}
+        </div>
+      )}
+      <form onSubmit={(e) => { e.preventDefault(); if (dirty) run({ type: "decision", decisionId: d.id, note }); }} style={{ display: "flex", gap: 8, marginTop: 8 }}>
+        <input value={note} onChange={(e) => setNote(e.target.value)} disabled={ro} aria-label={`Nota: ${d.label}`}
+          placeholder={d.options.length ? "Nota (facoltativa): indirizzo, dettagli, perché" : "Scrivi la decisione"} style={{ ...INPUT, minHeight: 38, padding: "6px 10px" }} />
+        {!ro && dirty && <button type="submit" style={BTN}>Salva</button>}
+      </form>
+      {d.answer.by && <div style={{ fontSize: 12, color: CP.textMuted, marginTop: 4 }}>Ultima modifica: {d.answer.by}</div>}
+    </div>
+  );
+}
+
 // ---------------------------------------------------------------- Scheda rapida
 
 const FIELDS = [
   ["chiE", "Chi è, in 3 righe", 3],
+  ["profilo", "Profilo e da dove arrivano i fan", 4],
   ["vendere", "Cosa vendere (livello, cosa spingere)", 3],
   ["maiPromettere", "Mai dire, mai promettere", 3],
   ["priorita", "Priorità del turno (una per riga)", 3],
@@ -350,10 +429,10 @@ function Scheda({ data, run, ro }) {
   return (
     <div style={{ display: "grid", gridTemplateColumns: "minmax(0, 1.3fr) minmax(0, 1fr)", gap: 14 }} className="onb-grid">
       <section style={PANEL}>
-        <SectionTitle aside="Vuoto = usa la proposta dall'intervista">Cosa vede l'operatore</SectionTitle>
+        <SectionTitle aside="Vuoto = usa la proposta dall'intervista e dalle scelte di lancio">Cosa vede l'operatore</SectionTitle>
         {FIELDS.map(([k, label, rows]) => (
           <div key={k} style={{ marginBottom: 12 }}>
-            <label style={LABEL}>{label}{card.generated?.[k] && !f[k] ? " · proposta dall'intervista" : ""}</label>
+            <label style={LABEL}>{label}{card.generated?.[k] && !f[k] ? (k === "profilo" ? " · proposta dalle scelte di lancio" : " · proposta dall'intervista") : ""}</label>
             <textarea rows={rows} value={f[k]} placeholder={card.generated?.[k] ? card[k] : ""} onChange={(e) => setF({ ...f, [k]: e.target.value })}
               style={{ ...INPUT, resize: "vertical" }} disabled={ro} />
           </div>
@@ -369,7 +448,7 @@ function Scheda({ data, run, ro }) {
 }
 
 export function QuickCardBody({ card }) {
-  const rows = [["Chi è", card.chiE], ["Cosa vendere", card.vendere], ["Mai promettere", card.maiPromettere], ["Priorità", card.priorita], ["Prezzi chiave", card.prezzi], ["Se c'è un dubbio", card.aiuto]];
+  const rows = [["Chi è", card.chiE], ["Profilo e fan", card.profilo], ["Cosa vendere", card.vendere], ["Mai promettere", card.maiPromettere], ["Priorità", card.priorita], ["Prezzi chiave", card.prezzi], ["Se c'è un dubbio", card.aiuto]];
   return (
     <div>
       {rows.filter(([, v]) => v).map(([l, v]) => (

@@ -94,7 +94,7 @@ export default function OnboardingCreatorPage() {
         </details>
       )}
       <Spiega style={{ marginTop: 18 }}>
-        <p style={{ margin: 0 }}>Le fasi e le scadenze vengono dal modello e si calcolano dal giorno di lancio. L&apos;intervista sui contenuti (sì / più avanti / no) scrive da sola il perimetro, le alternative ai «no», la richiesta di contenuti e una proposta di scheda rapida.</p>
+        <p style={{ margin: 0 }}>Le fasi e le scadenze vengono dal modello e si calcolano dal giorno di lancio. L&apos;intervista sui contenuti (sì / più avanti / no) scrive da sola il perimetro, le alternative ai «no», la richiesta di contenuti e una proposta di scheda rapida. Le scelte di lancio (tipo di profilo, prezzo, live, canali, link in bio, percorso del fan, hype) vanno decise prima di aprire: quelle che servono agli operatori finiscono nella scheda.</p>
         <p style={{ margin: 0 }}>La scheda rapida compare agli operatori in cima a «Il mio turno» quando lavorano su quella creator (onboarding collegato alla creator, scheda completa). Il lancio si conferma solo con tutti i controlli verdi.</p>
       </Spiega>
       {creating && <CreateModal onClose={() => setCreating(false)} onCreated={(id) => { setCreating(false); open(id); }} />}

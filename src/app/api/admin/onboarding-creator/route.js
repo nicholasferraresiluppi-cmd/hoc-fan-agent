@@ -1,7 +1,7 @@
 // Onboarding guidato delle creator — API.
 //
 // GET                    elenco degli onboarding (riepilogo) + proposte aperte
-// GET ?id={id}           un onboarding con tutto ciò che l'app ne ricava (perimetro, richiesta, scheda, controlli)
+// GET ?id={id}           un onboarding con tutto ciò che l'app ne ricava (perimetro, richiesta, scelte, scheda, controlli)
 // GET ?template=1        il modello in uso, il suo storico e le proposte
 // GET ?creators=1        creator «live» da collegare (slug + nome)
 // POST {action:"create", creatorName, creatorSlug?, launchDate}
@@ -26,7 +26,7 @@ import {
 } from "@/lib/onboarding";
 import {
   perimeter, contentRequest, quickCard, launchChecks, launchReady, blockers, phaseDue, phaseState,
-  phaseProgress, currentPhaseIndex, daysBetween, LEVEL_NAMES, isISODate,
+  phaseProgress, currentPhaseIndex, daysBetween, LEVEL_NAMES, isISODate, launchDecisions,
 } from "@/lib/onboarding-core";
 import { getLiveCreators } from "@/lib/live-creators-store";
 import { publicCreator } from "@/lib/live-creators";
@@ -62,6 +62,7 @@ function view(template, item) {
     perimeter: perimeter(template, item),
     request: contentRequest(template, item),
     card: quickCard(template, item),
+    decisions: launchDecisions(template, item),
     checks: launchChecks(template, item),
     ready: launchReady(template, item),
     blockers: blockers(template, item, today),
