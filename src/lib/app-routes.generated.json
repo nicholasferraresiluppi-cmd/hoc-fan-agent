@@ -62,6 +62,7 @@
  "/admin/looker",
  "/admin/loop",
  "/admin/manuale-vendite",
+ "/admin/onboarding-creator",
  "/admin/operator-signals",
  "/admin/operator-signals/[operator]",
  "/admin/outcomes",
