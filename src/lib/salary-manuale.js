@@ -99,7 +99,7 @@ export const STEPS = [
     key: "lancio", status: "lancio", n: 6, title: "Lancio",
     who: ["Christian: social", "Sara: sexting e lei come persona"],
     does: [
-      "Gruppo WhatsApp team",
+      "Gruppo WhatsApp «House of <nome>», con l'immagine cartoon di lei",
       "Christian e Sara si presentano",
       "Call con Gaia: primo PED e nuovi profili social",
       "PED ogni lunedì in 2 parti, 2–4 set sexting a settimana",
@@ -188,13 +188,13 @@ Por otro lado, para abrirte la cuenta bancaria de Cosmo, donde recibirás los in
     note: "Il testo è quello che usa Asja (26/11, Sol). Arriva dopo il benvenuto di Nicholas.",
   },
   {
-    id: "m6", n: 6, step: "lancio", title: "Gruppo team", from: "Gaia, Christian, Sara", where: "WhatsApp · <nome> × House of Creators (Gaia, Christian, Sara, Nicholas)", lang: "ES",
+    id: "m6", n: 6, step: "lancio", title: "Gruppo team", from: "Gaia, Christian, Sara", where: "WhatsApp · House of <nome> (Gaia, Christian, Sara, Nicholas)", lang: "ES",
     parts: [
       { from: "Gaia", text: "¡Hola <nome>! 🤍 Este es tu grupo con el equipo que va a trabajar contigo todos los días. Aquí están Christian y Sara, que ahora se presentan, y también Nicholas. Cualquier cosa, escríbenos aquí ✨" },
       { from: "Christian", text: "¡Hola! Soy Christian, tu social media manager 🤍 Cada lunes te voy a mandar tu PED, el plan de fotos y videos de la semana, con ejemplos para que sea fácil. En los próximos días organizamos una llamada con Gaia y Sara para presentarte todo y empezar juntos ✨" },
       { from: "Sara", text: "¡Hola! Soy Sara 🥰 Voy a estar a tu lado todos los días: para ver cómo estás, ayudarte a organizarte y explicarte cómo hacer tus sets de sexting. En los próximos días hacemos una llamada con Gaia y Christian. Mientras tanto, para cualquier cosa, aquí estoy 🍀" },
     ],
     it: "Gaia: questo è il tuo gruppo con il team che lavora con te ogni giorno. Christian: sono il tuo social media manager, ogni lunedì ti mando il PED con esempi; nei prossimi giorni una call con Gaia e Sara. Sara: sarò al tuo fianco ogni giorno, come stai, organizzazione, set sexting; nei prossimi giorni una call con Gaia e Christian.",
-    note: "Mai «tus perfiles»: i profili social restano dell'agenzia.",
+    note: "Il gruppo si chiama «House of <nome>» (es. «House of Sol»); immagine = avatar cartoon di lei dalle sue foto. Mai «tus perfiles»: i profili social restano dell'agenzia.",
   },
 ];
