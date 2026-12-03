@@ -87,7 +87,8 @@ function Home({ d, token, preview }) {
           <h2>{n.title}</h2>
           <p className="muted">{[todoText(n), dueText(n)].filter(Boolean).join(" · ")}</p>
           {n.delivered > 0 && <div className="bar" aria-label={`${n.delivered} di ${n.total} caricate`}><span style={{ width: `${Math.round((n.delivered / n.total) * 100)}%` }} /></div>}
-          <a className="btn" href={url(n)}>{CTA[n.what] || "Apri"}</a>
+          {/* «Inizia» porta dritta alla ripresa a tutto schermo (03/12/2026); in anteprima resta la pagina */}
+          <a className="btn" href={preview ? url(n) : `${url(n)}?gira=1`}>{CTA[n.what] || "Apri"}</a>
         </section>
       )}
       {!n && !d.waiting.length && !d.done.length && <div className="card empty"><h2>Ancora niente</h2><p className="muted">Appena c&apos;è qualcosa da girare la trovi qui.</p></div>}
