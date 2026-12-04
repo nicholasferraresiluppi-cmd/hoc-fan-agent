@@ -1,10 +1,17 @@
-// Guida foto per la versione AI (03/12/2026) — logica pura, senza KV: testi di partenza, controllo di
-// quello che arriva dall'editor, e il **grassetto** → <b>. La pagina pubblica è
-// https://welcome.houseofcreators.app/guida-foto (progetto Vercel hoc-offerte, fuori repo): legge i testi
-// da /api/public/guida-foto e, se HOC Pro non risponde, mostra quelli scritti nella pagina.
-// Le foto d'esempio NON si cambiano da qui: sono 15 file fissi (6 volto, 9 fisico) di una donna
-// inventata, generata con l'AI. Per questo il numero di voci per sezione è fisso.
-// Testi di partenza = dizionario T di docs/guida-foto-ai/genera.py al 03/12/2026.
+// Guida foto per la versione AI — logica pura, senza KV. La pagina pubblica è
+// https://welcome.houseofcreators.app/guida-foto (progetto Vercel hoc-offerte, fuori repo): legge la guida
+// da /api/public/guida-foto e, se HOC Pro non risponde, mostra quella scritta dentro la pagina.
+//
+// v2 (04/12/2026, «come un foglio Google» — Nicholas): la guida è un DOCUMENTO LIBERO.
+//   doc = { sezioni: [{ id, voci: [{ id, foto }] }], regole: [id…], testi: { it, en, es }, fonte: { en, es } }
+//   - la STRUTTURA (sezioni, foto, ordine delle regole) è una sola per tutte le lingue;
+//   - i TESTI sono mappe piatte chiave → testo per lingua (chiavi: vedi chiaviDoc);
+//   - si scrive in italiano: inglese e spagnolo li traduce l'AI al salvataggio (lib/guida-foto-traduci).
+//     fonte[l][chiave] = il testo italiano da cui è stata fatta quella traduzione: se l'italiano cambia,
+//     la chiave torna «da tradurre»; una correzione fatta a mano in EN/ES resta finché l'italiano non cambia.
+//   - foto: "v1".."c9" = i 15 esempi originali (file statici su welcome), "u_<hex>" = caricate da HOC Pro
+//     (Blob privato, servite da /api/public/guida-foto/foto/<id>).
+// TESTI_PARTENZA (formato v1, 03/12/2026) resta come origine del documento di partenza: migraV1 lo converte.
 
 export const LINGUE = ["es", "en", "it"];
 export const NOMI_LINGUA = { es: "Español", en: "English", it: "Italiano" };
@@ -13,7 +20,9 @@ export const FOTO_FISICO = ["c1", "c2", "c3", "c4", "c5", "c6", "c7", "c8", "c9"
 export const PUBLIC_URL = "https://welcome.houseofcreators.app/guida-foto";
 
 // Tetti: la pagina si legge dal telefono, nessun campo deve diventare un muro di testo.
-export const MAX = { corto: 120, voce: 200, paragrafo: 800, regola: 400, regole: 20 };
+export const MAX = { corto: 120, voce: 200, paragrafo: 800, regola: 400, regole: 20, sezioni: 12, voci: 30, fotoTot: 80 };
+export const LINGUA_MADRE = "it";
+export const TRADOTTE = ["en", "es"];
 
 export const TESTI_PARTENZA = {
   "it": {
@@ -309,69 +318,174 @@ export const TESTI_PARTENZA = {
   }
 };
 
-const s = (v) => (typeof v === "string" ? v.replace(/\r\n?/g, "\n").trim() : "");
+const s = (v) => (typeof v === "string" ? v.replace(/\r\n?/g, "\n").replace(/ /g, " ").trim() : "");
+const ID_RE = /^[a-z0-9_-]{1,40}$/i;
+export const FOTO_RE = /^(?:[vc][1-9]|u_[a-f0-9]{16,40})$/;
+export const nuovoId = (pre = "x") => `${pre}${Math.random().toString(36).slice(2, 8)}${Date.now().toString(36).slice(-4)}`;
+
+/** Indirizzo dell'immagine. `hoc` = origine di HOC Pro (vuota = stesso sito, per l'editor). */
+export function fotoSrc(foto, hoc = "") {
+  if (/^[vc][1-9]$/.test(foto || "")) return `${PUBLIC_URL}/img/${foto}.jpg`;
+  return `${hoc}/api/public/guida-foto/foto/${foto}`;
+}
+
+/** Tutte le chiavi di testo del documento, nell'ordine in cui si leggono. */
+export function chiaviDoc(doc) {
+  const k = ["titolo", "sottotitolo", "totale"];
+  for (const sz of doc?.sezioni || []) {
+    k.push(`sez.${sz.id}`, `sezt.${sz.id}`);
+    for (const v of sz.voci || []) k.push(`voce.${v.id}.titolo`, `voce.${v.id}.dettaglio`, `voce.${v.id}.quante`);
+  }
+  k.push("regole_titolo");
+  for (const r of doc?.regole || []) k.push(`regola.${r}`);
+  k.push("piede");
+  return k;
+}
+
+/** Quanto può essere lungo un testo, e se può restare vuoto. */
+export function regolaChiave(k) {
+  if (k === "titolo" || k === "regole_titolo") return { max: MAX.corto, obbligatorio: true, nome: k === "titolo" ? "Titolo" : "Titolo delle regole" };
+  if (k === "sottotitolo") return { max: MAX.paragrafo, obbligatorio: true, nome: "Sottotitolo" };
+  if (k === "totale") return { max: MAX.paragrafo, obbligatorio: true, nome: "Riquadro nero" };
+  if (k === "piede") return { max: MAX.paragrafo, obbligatorio: false, nome: "Nota in fondo" };
+  if (k.startsWith("sez.")) return { max: MAX.corto, obbligatorio: true, nome: "Titolo di una sezione" };
+  if (k.startsWith("sezt.")) return { max: MAX.paragrafo, obbligatorio: false, nome: "Testo di una sezione" };
+  if (k.startsWith("regola.")) return { max: MAX.regola, obbligatorio: true, nome: "Una regola" };
+  if (k.endsWith(".titolo")) return { max: MAX.voce, obbligatorio: true, nome: "Titolo di una foto" };
+  return { max: MAX.voce, obbligatorio: false, nome: k.endsWith(".quante") ? "Quante foto" : "Dettaglio di una foto" };
+}
+
+/** Documento v1 (testi a voci fisse, 03/12) → documento v2. Le traduzioni esistenti valgono come fatte. */
+export function migraV1(lingue) {
+  const L = lingue || TESTI_PARTENZA;
+  const sezioni = [
+    { id: "volto", voci: FOTO_VOLTO.map((f) => ({ id: f, foto: f })) },
+    { id: "fisico", voci: FOTO_FISICO.map((f) => ({ id: f, foto: f })) },
+  ];
+  const nRegole = Math.max(...LINGUE.map((l) => (L[l]?.regole || []).length), 0);
+  const regole = Array.from({ length: nRegole }, (_, i) => `r${i + 1}`);
+  const testi = {};
+  for (const l of LINGUE) {
+    const t = L[l] || {};
+    const m = { titolo: s(t.titolo), sottotitolo: s(t.sottotitolo), totale: s(t.totale), regole_titolo: s(t.regole_titolo), piede: s(t.piede) };
+    m["sez.volto"] = s(t.sez_volto); m["sez.fisico"] = s(t.sez_fisico); m["sezt.volto"] = ""; m["sezt.fisico"] = "";
+    FOTO_VOLTO.forEach((f, i) => { const v = (t.volto || [])[i] || {}; m[`voce.${f}.titolo`] = s(v.titolo); m[`voce.${f}.dettaglio`] = s(v.dettaglio); m[`voce.${f}.quante`] = s(v.quante); });
+    FOTO_FISICO.forEach((f, i) => { const v = (t.fisico || [])[i] || {}; m[`voce.${f}.titolo`] = s(v.titolo); m[`voce.${f}.dettaglio`] = s(v.dettaglio); m[`voce.${f}.quante`] = s(v.quante); });
+    regole.forEach((r, i) => { m[`regola.${r}`] = s((t.regole || [])[i]); });
+    testi[l] = m;
+  }
+  const fonte = {};
+  for (const l of TRADOTTE) fonte[l] = { ...testi.it };
+  return { sezioni, regole, testi, fonte };
+}
+
+/** Qualsiasi versione salvata (v1 o v2) → documento v2. */
+export function docDa(g) {
+  if (g?.doc?.sezioni) return g.doc;
+  if (g?.lingue) return migraV1(g.lingue);
+  return migraV1(TESTI_PARTENZA);
+}
+export const docPartenza = () => migraV1(TESTI_PARTENZA);
 
 /**
- * Controlla e ripulisce i testi in arrivo dall'editor. Non inventa niente: un campo vuoto resta
- * un errore, non viene riempito col testo di partenza (chi salva deve vedere cosa manca).
- * → { ok: true, lingue } | { ok: false, errori: ["it · Titolo: vuoto", …] }
+ * Controlla e ripulisce il documento in arrivo dall'editor. Non inventa niente: un testo obbligatorio
+ * vuoto in italiano è un errore (chi salva deve vedere cosa manca). In EN/ES un vuoto è ammesso: lo
+ * riempie la traduzione, e la pagina pubblica nel frattempo mostra l'italiano.
+ * → { ok: true, doc } | { ok: false, errori: [...] }
  */
-export function normalizzaGuida(input) {
+export function normalizzaDoc(input) {
   const errori = [];
-  const lingue = {};
-  if (!input || typeof input !== "object") return { ok: false, errori: ["Testi mancanti."] };
-  for (const l of LINGUE) {
-    const t = input[l];
-    const pre = NOMI_LINGUA[l];
-    if (!t || typeof t !== "object") { errori.push(`${pre}: testi mancanti`); continue; }
-    const campo = (k, nome, max, obbligatorio = true) => {
-      const v = s(t[k]);
-      if (obbligatorio && !v) errori.push(`${pre} · ${nome}: vuoto`);
-      if (v.length > max) errori.push(`${pre} · ${nome}: troppo lungo (${v.length}/${max})`);
-      return v.slice(0, max);
-    };
-    const voci = (k, nome, foto) => {
-      const arr = Array.isArray(t[k]) ? t[k] : [];
-      if (arr.length !== foto.length) errori.push(`${pre} · ${nome}: servono ${foto.length} voci, una per foto`);
-      return foto.map((_, i) => {
-        const v = arr[i] || {};
-        const titolo = s(v.titolo), dettaglio = s(v.dettaglio), quante = s(v.quante);
-        if (!titolo) errori.push(`${pre} · ${nome} ${i + 1}: titolo vuoto`);
-        for (const [x, n] of [[titolo, "titolo"], [dettaglio, "dettaglio"], [quante, "quante"]])
-          if (x.length > MAX.voce) errori.push(`${pre} · ${nome} ${i + 1}: ${n} troppo lungo`);
-        return { titolo: titolo.slice(0, MAX.voce), dettaglio: dettaglio.slice(0, MAX.voce), quante: quante.slice(0, MAX.voce) };
-      });
-    };
-    const regoleIn = Array.isArray(t.regole) ? t.regole.map(s).filter(Boolean) : [];
-    if (!regoleIn.length) errori.push(`${pre} · Regole: almeno una`);
-    if (regoleIn.length > MAX.regole) errori.push(`${pre} · Regole: al massimo ${MAX.regole}`);
-    regoleIn.forEach((r, i) => { if (r.length > MAX.regola) errori.push(`${pre} · Regola ${i + 1}: troppo lunga (${r.length}/${MAX.regola})`); });
-    lingue[l] = {
-      titolo: campo("titolo", "Titolo", MAX.corto),
-      sottotitolo: campo("sottotitolo", "Sottotitolo", MAX.paragrafo),
-      totale: campo("totale", "Riquadro nero", MAX.paragrafo),
-      sez_volto: campo("sez_volto", "Titolo sezione volto", MAX.corto),
-      sez_fisico: campo("sez_fisico", "Titolo sezione fisico", MAX.corto),
-      volto: voci("volto", "Volto", FOTO_VOLTO),
-      fisico: voci("fisico", "Fisico", FOTO_FISICO),
-      regole_titolo: campo("regole_titolo", "Titolo regole", MAX.corto),
-      regole: regoleIn.slice(0, MAX.regole).map((r) => r.slice(0, MAX.regola)),
-      piede: campo("piede", "Nota in fondo", MAX.paragrafo, false),
-    };
+  if (!input || typeof input !== "object" || !Array.isArray(input.sezioni)) return { ok: false, errori: ["Documento mancante."] };
+  const visti = new Set();
+  const idOk = (id) => { const x = String(id || ""); if (!ID_RE.test(x) || visti.has(x)) return null; visti.add(x); return x; };
+  if (input.sezioni.length > MAX.sezioni) errori.push(`Al massimo ${MAX.sezioni} sezioni.`);
+  let nFoto = 0;
+  const sezioni = [];
+  for (const sz of input.sezioni.slice(0, MAX.sezioni)) {
+    const id = idOk(sz?.id);
+    if (!id) { errori.push("Una sezione ha un identificativo non valido."); continue; }
+    const voci = [];
+    const arr = Array.isArray(sz.voci) ? sz.voci : [];
+    if (arr.length > MAX.voci) errori.push(`Al massimo ${MAX.voci} foto per sezione.`);
+    for (const v of arr.slice(0, MAX.voci)) {
+      const vid = idOk(v?.id);
+      if (!vid || !FOTO_RE.test(String(v?.foto || ""))) { errori.push("Una foto non è valida: ricaricala."); continue; }
+      voci.push({ id: vid, foto: String(v.foto) });
+      nFoto++;
+    }
+    sezioni.push({ id, voci });
   }
-  return errori.length ? { ok: false, errori } : { ok: true, lingue };
+  if (nFoto > MAX.fotoTot) errori.push(`Al massimo ${MAX.fotoTot} foto in tutto.`);
+  const regIn = Array.isArray(input.regole) ? input.regole : [];
+  if (regIn.length > MAX.regole) errori.push(`Al massimo ${MAX.regole} regole.`);
+  // una regola vuota in italiano si toglie da sola (succede premendo «Aggiungi» e poi non scrivendo)
+  const regole = regIn.slice(0, MAX.regole).map(idOk).filter(Boolean).filter((r) => s(input.testi?.it?.[`regola.${r}`]));
+  const doc = { sezioni, regole, testi: {}, fonte: {} };
+  const chiavi = chiaviDoc(doc);
+  for (const l of LINGUE) {
+    const src = input.testi?.[l] || {};
+    const m = {};
+    for (const k of chiavi) {
+      const v = s(src[k]);
+      const r = regolaChiave(k);
+      if (v.length > r.max) errori.push(`${NOMI_LINGUA[l]} · ${r.nome}: troppo lungo (${v.length}/${r.max})`);
+      if (l === LINGUA_MADRE && r.obbligatorio && !v) errori.push(`${r.nome}: vuoto`);
+      m[k] = v.slice(0, r.max);
+    }
+    doc.testi[l] = m;
+  }
+  for (const l of TRADOTTE) {
+    const f = input.fonte?.[l] || {};
+    doc.fonte[l] = Object.fromEntries(chiavi.filter((k) => typeof f[k] === "string").map((k) => [k, s(f[k])]));
+  }
+  return errori.length ? { ok: false, errori: [...new Set(errori)] } : { ok: true, doc };
+}
+
+/** Le chiavi che in `lingua` vanno (ri)tradotte: italiano presente e diverso da quello già tradotto. */
+export function daTradurre(doc, lingua) {
+  const it = doc?.testi?.[LINGUA_MADRE] || {};
+  const f = doc?.fonte?.[lingua] || {};
+  return chiaviDoc(doc).filter((k) => it[k] && f[k] !== it[k]);
+}
+
+/** Applica le traduzioni { en: {k: t}, es: {k: t} } e segna da quale italiano vengono. */
+export function applicaTraduzioni(doc, trad) {
+  const out = structuredClone(doc);
+  for (const l of TRADOTTE) {
+    for (const [k, t] of Object.entries(trad?.[l] || {})) {
+      if (!(k in out.testi[LINGUA_MADRE])) continue;
+      const r = regolaChiave(k);
+      out.testi[l][k] = s(t).slice(0, r.max);
+      out.fonte[l][k] = out.testi[LINGUA_MADRE][k];
+    }
+  }
+  // un testo vuoto in italiano è vuoto anche nelle altre lingue (nota in fondo tolta, ecc.)
+  for (const k of chiaviDoc(out)) if (!out.testi[LINGUA_MADRE][k]) for (const l of TRADOTTE) { out.testi[l][k] = ""; delete out.fonte[l][k]; }
+  return out;
+}
+
+/** Quello che esce sulla pagina pubblica: foto con l'indirizzo pieno, testi mancanti → italiano. */
+export function docPubblico(doc, hoc) {
+  const testi = {};
+  for (const l of LINGUE) testi[l] = Object.fromEntries(chiaviDoc(doc).map((k) => [k, doc.testi?.[l]?.[k] || doc.testi?.[LINGUA_MADRE]?.[k] || ""]));
+  return {
+    sezioni: doc.sezioni.map((sz) => ({ id: sz.id, voci: sz.voci.map((v) => ({ id: v.id, src: fotoSrc(v.foto, hoc) })) })),
+    regole: doc.regole,
+    testi,
+  };
 }
 
 const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
 export const escapeHtml = (v) => String(v ?? "").replace(/[&<>"']/g, (c) => ESC[c]);
 
-/** Testo dell'editor → HTML sicuro: si scappa tutto, poi solo **così** diventa grassetto e l'a capo <br>.
- * La stessa funzione (copiata) gira nella pagina pubblica: tenerle uguali. */
+/** Testo dell'editor → HTML sicuro: si scappa tutto, poi solo **così** diventa grassetto e l'a capo <br>. */
 export function testoHtml(v) {
   return escapeHtml(v).replace(/\*\*([^*]+?)\*\*/g, "<b>$1</b>").replace(/\n/g, "<br>");
 }
 
-/** Le lingue dove un testo è cambiato rispetto a un'altra versione (per dire «hai toccato solo l'italiano»). */
+/** Le lingue dove qualcosa è cambiato rispetto a un altro documento (struttura = tutte). */
 export function lingueCambiate(a, b) {
-  return LINGUE.filter((l) => JSON.stringify(a?.[l] ?? null) !== JSON.stringify(b?.[l] ?? null));
+  if (!a || !b) return [];
+  const strutt = JSON.stringify([a.sezioni, a.regole]) !== JSON.stringify([b.sezioni, b.regole]);
+  return LINGUE.filter((l) => strutt || JSON.stringify(a.testi?.[l] ?? null) !== JSON.stringify(b.testi?.[l] ?? null));
 }
