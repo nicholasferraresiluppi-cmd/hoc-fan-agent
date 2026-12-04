@@ -5,7 +5,9 @@
  *
  * Editor dei testi della guida foto per la versione AI (lib/guida-foto). La pagina pubblica è
  * welcome.houseofcreators.app/guida-foto e legge da /api/public/guida-foto.
- * Accesso: SEED, come Modelle salary (dove sta il messaggio che manda il link alla modella).
+ * Accesso: GUIDE_EDIT (04/12/2026) — il team scrive la guida, non solo l'admin: Salary, SMM, Social,
+ * team lead, sales manager, QA, admin (e i ruoli custom che lo aggiungono). Operatori ed esterni no.
+ * Prima era SEED. Ogni salvataggio porta il nome di chi l'ha fatto e la versione prima resta nello storico.
  */
 import { currentUser } from "@clerk/nextjs/server";
 import { authorize, CAPABILITIES } from "@/lib/rbac";
@@ -22,7 +24,7 @@ async function chi() {
 }
 
 export async function GET() {
-  const az = await authorize(CAPABILITIES.SEED);
+  const az = await authorize(CAPABILITIES.GUIDE_EDIT);
   if (!az.ok) return Response.json({ error: az.message }, { status: az.status });
   try {
     const [guida, storico] = await Promise.all([getGuida(), getStorico()]);
@@ -33,7 +35,7 @@ export async function GET() {
 }
 
 export async function POST(request) {
-  const az = await authorize(CAPABILITIES.SEED);
+  const az = await authorize(CAPABILITIES.GUIDE_EDIT);
   if (!az.ok) return Response.json({ error: az.message }, { status: az.status });
   const body = await request.json().catch(() => null);
   if (!body) return Response.json({ error: "Richiesta non valida." }, { status: 400 });

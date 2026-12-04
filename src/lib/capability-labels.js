@@ -17,5 +17,6 @@ export const CAP_LABELS = {
   "cm.cockpit": "Cockpit del chat manager",
   "copilot.pilot": "Il mio turno (copilota)",
   "referral.manage": "Porta un amico: referenti, persone portate e pagamenti",
+  "guide.edit": "Guida foto AI: scrivere i testi della pagina per le modelle",
 };
 export const SCOPE_LABELS = { own: "solo i propri dati", team: "il proprio team", all: "tutti" };
