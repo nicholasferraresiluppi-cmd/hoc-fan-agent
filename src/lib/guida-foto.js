@@ -36,6 +36,10 @@ export async function saveGuida({ lingue, baseRev, by }) {
     return { ok: false, status: 409, error: `Nel frattempo ${cur.updatedBy || "qualcuno"} ha salvato un'altra versione. Ricarica la pagina: le tue modifiche non sono state salvate.` };
   }
   const next = { rev: cur.rev + 1, lingue: n.lingue, updatedAt: new Date().toISOString(), updatedBy: by || null };
+  // 04/12/2026: ora scrivono in più persone → il controllo sopra non basta se due salvano nello stesso
+  // istante (leggono entrambe la stessa rev). Chi prenota per primo il numero della nuova versione vince.
+  const preso = await kv.set(`${KEY}:rev:${next.rev}`, by || "1", { nx: true, ex: 120 });
+  if (!preso) return { ok: false, status: 409, error: "Qualcun altro ha salvato proprio adesso. Ricarica la pagina: le tue modifiche non sono state salvate." };
   await kv.set(KEY, next);
   await kv.lpush(KEY_STORICO, cur);
   await kv.ltrim(KEY_STORICO, 0, STORICO - 1);

@@ -14,7 +14,9 @@ assert.equal(restrictionFor({ roles: ["people", "sales_manager"] }), null, "con 
 assert.deepEqual(restrictedMenu(null), []);
 const sal = restrictionFor({ roles: ["salary"] });
 assert.equal(sal.home, "/admin/salary-radar", "Salary: atterra sul Radar salary");
-assert.deepEqual(restrictedMenu(sal), [{ href: "/admin/salary-radar", label: "Radar salary" }], "Salary: una sola voce");
+assert.deepEqual(restrictedMenu(sal), [{ href: "/admin/salary-radar", label: "Radar salary" }, { href: "/admin/guida-foto", label: "Guida foto AI" }], "Salary: Radar salary + Guida foto AI");
+assert.ok(["social", "smm"].every((r) => pathAllowed(restrictionFor({ roles: [r] }), "/admin/guida-foto")), "Social e SMM: anche la Guida foto AI");
+assert.ok(!pathAllowed(people, "/admin/guida-foto"), "People Partner: la guida foto non è roba sua");
 assert.ok(pathAllowed(sal, "/admin/salary-radar") && !pathAllowed(sal, "/admin/scouting"), "Salary: niente Radar creator");
 assert.equal(restrictionFor({ roles: ["salary", "operator"] }), null, "Salary + operatore: non ristretto");
-console.log("restricted-roles: 13 asserzioni ok");
+console.log("restricted-roles: 15 asserzioni ok");

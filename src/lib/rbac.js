@@ -64,6 +64,7 @@ export const CAPABILITIES = {
   SOCIAL_MANAGE: "social.manage",             // Account social (/admin/supervisor): account, telefoni, caselle, password (13/10/2026)
   SALARY_RADAR: "salary.radar",               // Radar salary (/admin/salary-radar): guardare, aggiungere profili, cercare (18/11/2026, ruolo Salary)
   PEOPLE_MANAGE: "people.manage",
+  GUIDE_EDIT: "guide.edit",                   // Guida foto AI (/admin/guida-foto): modificare i testi della pagina per le modelle (04/12/2026, il team)
   PUBLISHERX_MANAGE: "publisherx.manage",     // Publisher X (/admin/publisher-x) senza fee né margine (11/11/2026, ruolo Referente X)
   REFERRAL_MANAGE: "referral.manage",         // Porta un amico (/admin/referral): referenti, persone portate, storie, pagamenti (26/10/2026)             // CRM persone (/admin/hr): schede, documenti, contratti, link del modulo (18/10/2026, Area Partner)
 };
@@ -84,17 +85,20 @@ export const ROLE_CAPABILITIES = {
   // 13/10/2026: solo Account social; chi ha solo questo ruolo vede l'app ridotta a quella pagina (lib/restricted-roles)
   social: {
     [CAPABILITIES.SOCIAL_MANAGE]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all", // 04/12/2026: la guida foto per le modelle la scrive il team, non solo l'admin
   },
   // 18/11/2026: chi segue le salary — solo il Radar salary (lib/restricted-roles riduce l'app a quella pagina).
   // Le impostazioni del radar (quali modelle del magazzino sono salary, giro manuale dei numeri) restano admin (SEED).
   salary: {
     [CAPABILITIES.SALARY_RADAR]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
   // 15/10/2026: Social Media Manager — Radar creator (anche Format, Mercato, Le nostre creator) + Account social.
   // Le ricerche che spendono di più (giri Apify, scoperta, foto) e la cancellazione dei dati restano admin (SEED).
   smm: {
     [CAPABILITIES.SCOUTING_USE]: "all",
     [CAPABILITIES.SOCIAL_MANAGE]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
   // 18/10/2026: People Partner (Area Partner, ex HR) — il CRM persone senza diventare admin
   // (niente comp, score, denaro). La contabilità resta a parte: la apre il titolare da /contabilita.
@@ -115,6 +119,7 @@ export const ROLE_CAPABILITIES = {
     [CAPABILITIES.ANALYTICS_VIEW]: "team",
     [CAPABILITIES.CM_COCKPIT]: "own",
     [CAPABILITIES.COPILOT_PILOT]: "own",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
   sales_manager: {
     [CAPABILITIES.TRAINING_DO]: "own",
@@ -127,6 +132,7 @@ export const ROLE_CAPABILITIES = {
     [CAPABILITIES.SENIORITY_OVERRIDE]: "all",
     [CAPABILITIES.CM_COCKPIT]: "all",
     [CAPABILITIES.COPILOT_PILOT]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
   qa_reviewer: {
     [CAPABILITIES.TRAINING_DO]: "own",
@@ -134,6 +140,7 @@ export const ROLE_CAPABILITIES = {
     [CAPABILITIES.SCORES_OVERRIDE]: "all",
     [CAPABILITIES.REVIEW]: "all",
     [CAPABILITIES.COPILOT_PILOT]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
   admin: {
     [CAPABILITIES.TRAINING_DO]: "own",
@@ -157,6 +164,7 @@ export const ROLE_CAPABILITIES = {
     [CAPABILITIES.REFERRAL_MANAGE]: "all",
     [CAPABILITIES.PUBLISHERX_MANAGE]: "all",
     [CAPABILITIES.SALARY_RADAR]: "all",
+    [CAPABILITIES.GUIDE_EDIT]: "all",
   },
 };
 
