@@ -75,6 +75,8 @@ Accessi da chiedere: lettura su GitHub `houseofcreators/df-onlyfans` e `hoc-post
 
 ## Copia di sicurezza (attiva dal 9 ottobre 2026)
 
+> **Aggiornamento 7/12/2026:** il backup copre molto di più (tutto `hoc`, dataset piccoli, Google Analytics) e il catalogo è stato rifatto: vedi [`docs/warehouse-snapshot-2026-12-07/`](../warehouse-snapshot-2026-12-07/README.md).
+
 Ogni notte il cron di HOC Pro (dispatcher, 03:00 UTC → `/api/cron/warehouse-backup`) copia il warehouse in **`hoc-pro.warehouse_backup`**, il progetto Google Cloud di Nicholas pagato sul suo conto. Le tabelle si chiamano `<dataset>__<tabella>`.
 
 - **Cosa copia:** tutte le tabelle di `onlyfans` (20), tutte quelle di `postgres` (69) e `hoc.ws_chat`, cioè 91 tabelle, ~580 milioni di righe, ~800 GB. Le tabelle nuove che compaiono a monte vengono incluse da sole.
