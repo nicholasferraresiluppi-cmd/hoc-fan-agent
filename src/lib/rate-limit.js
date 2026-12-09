@@ -67,6 +67,11 @@ export const LIMITS = {
   richiesta_upload: [{ window: 3600, max: 240 }],                            // per link
   richiesta_push:   [{ window: 3600, max: 20 }],                             // avvisi accesi/spenti, per link
   richiesta_ip:     [{ window: 60, max: 300 }],                              // per IP, solo freno ai loop
+  // Ritrovare la pagina con l'email (09/12/2026): ogni richiesta può mandare un'email, ogni verifica
+  // brucia un tentativo. Tetti stretti: è un gesto che una creator fa una volta ogni tanto.
+  recupero_ip:      [{ window: 600, max: 8 }, { window: 86400, max: 30 }],   // codici chiesti, per IP
+  recupero_email:   [{ window: 3600, max: 4 }, { window: 86400, max: 10 }],  // codici chiesti, per email
+  recupero_verify:  [{ window: 600, max: 20 }, { window: 86400, max: 60 }],  // codici provati, per IP
 };
 
 /**

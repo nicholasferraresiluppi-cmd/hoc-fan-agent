@@ -1,16 +1,16 @@
 "use client";
 /**
  * Lo spazio di una creator: solo roba sua. Le sue richieste divise per a chi tocca, e la sua pagina
- * fissa (il link che lei ha sul telefono, gli avvisi, l'ultima visita).
+ * fissa (il link che lei ha sul telefono, gli avvisi, l'ultima visita, l'email per ritrovarla).
  */
 import { useState } from "react";
 import useSWR from "swr";
-import { Bell, BellOff, Check, ChevronRight, Copy, ExternalLink, Plus, RefreshCw } from "lucide-react";
+import { Bell, BellOff, Check, ChevronRight, Copy, ExternalLink, Mail, Plus, RefreshCw } from "lucide-react";
 import { CP } from "@/lib/brand";
 import { EmptyState, SectionTitle, card, BTN, BTN_PRIMARY, ATTN } from "@/components/ds";
 import { confirmDialog } from "@/components/AppDialogs";
 import { firstName, turnOf } from "@/lib/richieste-core";
-import { API, fetcher, send, small, fmtWhen, TurnTag } from "./shared";
+import { API, fetcher, send, small, fmtWhen, TurnTag, input } from "./shared";
 
 export default function CreatorSpace({ name, requests, onOpen, onNew }) {
   const rows = requests.map((r) => ({ r, turn: turnOf(r) })).sort((a, b) => (a.r.deadline || 0) - (b.r.deadline || 0));
@@ -82,8 +82,34 @@ function HerPage({ name }) {
           <button style={BTN} disabled={!link} onClick={rotate}><RefreshCw size={14} />Cambia link</button>
         </div>
         <span style={small}>È sempre lo stesso link: {who} ci trova tutte le sue riprese, e da lì accende gli avvisi sul telefono. Le richieste non ancora mandate non si vedono.</span>
+        {sp && <RecoveryEmail key={sp.email || ""} name={name} who={who} saved={sp.email || ""} onSaved={mutate} />}
         {err && <span role="alert" style={{ color: CP.accentRed, fontSize: 13 }}>{err}</span>}
       </div>
     </section>
+  );
+}
+
+/** L'email con cui lei ritrova la pagina dall'app se cambia telefono (09/12/2026). Non è un account. */
+function RecoveryEmail({ name, who, saved, onSaved }) {
+  const [value, setValue] = useState(saved);
+  const [state, setState] = useState(null); // null | "saving" | "saved" | { error }
+  const dirty = value.trim().toLowerCase() !== saved;
+  async function save(e) {
+    e.preventDefault();
+    setState("saving");
+    try { await send(API, "POST", { action: "email", creator: name, email: value }); setState("saved"); await onSaved(); }
+    catch (x) { setState({ error: x.message }); }
+  }
+  return (
+    <form onSubmit={save} style={{ display: "grid", gap: 6, borderTop: `1px solid ${CP.border}`, paddingTop: 12 }}>
+      <label htmlFor="ric-email" style={{ display: "inline-flex", gap: 6, alignItems: "center", fontSize: 13.5, color: CP.textSecondary }}><Mail size={14} />Email per ritrovare il link</label>
+      <div style={{ display: "flex", gap: 8, flexWrap: "wrap" }}>
+        <input id="ric-email" type="email" inputMode="email" autoComplete="off" placeholder="nome@esempio.it" value={value}
+          onChange={(e) => { setValue(e.target.value); setState(null); }} style={{ ...input, flex: "1 1 220px", width: "auto" }} />
+        <button type="submit" style={BTN} disabled={!dirty || state === "saving"}>{state === "saved" && !dirty ? <Check size={14} /> : null}{state === "saving" ? "Salvo…" : state === "saved" && !dirty ? "Salvata" : saved && !value.trim() ? "Togli" : "Salva"}</button>
+      </div>
+      <span style={small}>Se {who} cambia telefono o cancella l'app, scrive questa email nell'app e riceve un codice che le riapre la sua pagina. Non è una password: serve solo a ritrovare il link.</span>
+      {state?.error && <span role="alert" style={{ color: CP.accentRed, fontSize: 13 }}>{state.error}</span>}
+    </form>
   );
 }
