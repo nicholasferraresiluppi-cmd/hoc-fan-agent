@@ -46,13 +46,14 @@ export function mailStatus() {
   };
 }
 
-export async function sendMail({ to, subject, html, text }) {
+// `from` facoltativo: stesso indirizzo verificato con un altro nome (es. «House of Creators» per le creator)
+export async function sendMail({ to, subject, html, text, from }) {
   const st = mailStatus();
   if (!st.has_key) throw new Error("Invio email non configurato");
   const res = await fetch("https://api.resend.com/emails", {
     method: "POST",
     headers: { Authorization: `Bearer ${process.env.RESEND_API_KEY}`, "Content-Type": "application/json" },
-    body: JSON.stringify({ from: st.from, to: [to], subject, html, text }),
+    body: JSON.stringify({ from: from || st.from, to: [to], subject, html, text }),
   });
   const body = await res.json().catch(() => null);
   if (!res.ok) throw new Error(body?.message || `Resend HTTP ${res.status}`);
